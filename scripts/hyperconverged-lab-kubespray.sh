@@ -52,17 +52,11 @@ fi
 
 export LAB_NAME_PREFIX="${LAB_NAME_PREFIX:-hyperconverged}"
 
-# Telemetry setup / Rook-Ceph loop device size in GiB: 0 (default) skips the
-# whole telemtry setup, N > 0 runs it with an N GiB loop device per node for
-# Rook-Ceph. Validated here, before any
-# infrastructure is created, so a bad value fails fast.
-ROOK_CEPH_LOOP_SIZE="${HYPERCONVERGED_ROOK_CEPH_LOOP_SIZE:-0}"
-if ! [[ "${ROOK_CEPH_LOOP_SIZE}" =~ ^[0-9]+$ ]]; then
-    echo "ERROR: HYPERCONVERGED_ROOK_CEPH_LOOP_SIZE must be 0 or a positive whole number of GiB (got '${ROOK_CEPH_LOOP_SIZE}')" >&2
-    exit 1
+# Telemetry setup requires an appropriately sized loop device
+ROOK_CEPH_LOOP_DEV_SIZE=0
+if [[ "${HYPERCONVERGED_TELEMETRY_SETUP}" = "true" ]]; then
+    ROOK_CEPH_LOOP_DEV_SIZE=20
 fi
-# Force base 10 so values like "08" aren't parsed as octal.
-ROOK_CEPH_LOOP_SIZE=$((10#${ROOK_CEPH_LOOP_SIZE}))
 
 #############################################################################
 # Create OpenStack Infrastructure (Common)
@@ -1058,13 +1052,13 @@ if [ "${TEST_LEVEL}" = "off" ]; then
 
     # Telemetry Setup (common function)
     # Runs last, after OpenStack and Trove, matching the manual workflow.
-    # Does nothing when HYPERCONVERGED_ROOK_CEPH_LOOP_SIZE is 0 (the
-    # default). When it is N > 0, installs Redis (operator, replication,
+    # Does nothing when ROOK_CEPH_LOOP_DEV_SIZE is 0 (the
+    # default). When it is > 0, installs Redis (operator, replication,
     # sentinel), Postgres (operator, postgres-cluster), Rook-Ceph with an
-    # N GiB loop device per node, the ceph-etc ConfigMap, Gnocchi, Ceilometer
-    # and their CLI clients. ROOK_CEPH_LOOP_SIZE is validated near the top of
-    # this script.
-    telemetrySetup "${ROOK_CEPH_LOOP_SIZE}"
+    # 20 GiB loop device per node, the ceph-etc ConfigMap, Gnocchi, Ceilometer
+    # and their CLI clients. ROOK_CEPH_LOOP_DEV_SIZE is set based on
+    # HYPERCONVERGED_TELEMETRY_SETUP.
+    telemetrySetup "${ROOK_CEPH_LOOP_DEV_SIZE}"
 
 else
     # Wait for Nova and Neutron APIs to be ready before proceeding
