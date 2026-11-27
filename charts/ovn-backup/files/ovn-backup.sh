@@ -211,10 +211,14 @@ run_upload() {
     increment upload_attempt_count
     timestamp_metric upload_attempt_timestamp
 
-    # Create the container if it doesn't exist.
-    if ! $SWIFT stat "$CONTAINER" > /dev/null
+    # Swift POST creates the container when absent and succeeds harmlessly when
+    # it already exists. Treat any failure as fatal before attempting uploads.
+    if ! $SWIFT post "$CONTAINER"
     then
-      $SWIFT post "$CONTAINER"
+        log_line ERROR "Unable to access or create Swift container $CONTAINER"
+        increment upload_pairs_failure_count
+        timestamp_metric upload_pairs_failure_timestamp
+        return 1
     fi
 
     # upload_file uploads $1 to the container.
