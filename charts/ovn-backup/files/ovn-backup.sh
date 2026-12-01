@@ -211,14 +211,39 @@ run_upload() {
     increment upload_attempt_count
     timestamp_metric upload_attempt_timestamp
 
+    upload_failed() {
+        log_line ERROR "$1"
+        increment upload_pairs_failure_count
+        timestamp_metric upload_pairs_failure_timestamp
+    }
+
     # Swift POST creates the container when absent and succeeds harmlessly when
     # it already exists. Treat any failure as fatal before attempting uploads.
     if ! $SWIFT post "$CONTAINER"
     then
-        log_line ERROR "Unable to access or create Swift container $CONTAINER"
-        increment upload_pairs_failure_count
-        timestamp_metric upload_pairs_failure_timestamp
+        upload_failed "Unable to access or create Swift container $CONTAINER"
         return 1
+    fi
+
+    local UPLOAD_LIST
+    if ! UPLOAD_LIST=$(mktemp)
+    then
+        upload_failed "Unable to create temporary upload list"
+        return 1
+    fi
+
+    # Finish the scan before uploading so a partial result cannot advance the marker.
+    if ! find . -type f -name "*.backup.gz" -newer "$BACKUP_DIR/last_upload" -print0 > "$UPLOAD_LIST"
+    then
+        rm -f -- "$UPLOAD_LIST"
+        upload_failed "Unable to scan $BACKUP_DIR for backups to upload"
+        return 1
+    fi
+    if [[ ! -s "$UPLOAD_LIST" ]]
+    then
+        rm -f -- "$UPLOAD_LIST"
+        log_line INFO "No backups to upload"
+        return 0
     fi
 
     # upload_file uploads $1 to the container.
@@ -240,18 +265,23 @@ run_upload() {
     while IFS= read -r -d '' file
     do
         upload_file "$file"
-    done < <(find . -type f -name "*.backup.gz" -newer "$BACKUP_DIR/last_upload" -print0)
+    done < "$UPLOAD_LIST"
+    rm -f -- "$UPLOAD_LIST"
 
     if [[ "$FAILED_UPLOAD" == "true" ]]
     then
         increment upload_pairs_failure_count
         timestamp_metric upload_pairs_failure_timestamp
         return 1
-    else
-        increment upload_pairs_success_count
-        timestamp_metric upload_pairs_success_timestamp
-        touch "$BACKUP_DIR/last_upload"
     fi
+    if ! touch "$BACKUP_DIR/last_upload"
+    then
+        upload_failed "Unable to update $BACKUP_DIR/last_upload"
+        return 1
+    fi
+
+    increment upload_pairs_success_count
+    timestamp_metric upload_pairs_success_timestamp
 }
 
 if [[ "$LOG_LEVEL" == "DEBUG" ]]
