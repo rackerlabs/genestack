@@ -129,11 +129,14 @@ finalize_and_upload_metrics() {
 
     for metric in "${!metric_types[@]}"
     do
-        echo "# TYPE $metric ${metric_types[$metric]}
+        if ! echo "# TYPE $metric ${metric_types[$metric]}
 $metric{label=\"ovn-backup\"} $(get_metric "$metric")" | \
-        curl -sS \
-          "$PROMETHEUS_PUSHGATEWAY_URL/metrics/job/$PROMETHEUS_JOB_NAME" \
-          --data-binary @-
+            curl --silent --show-error --fail --max-time 10 \
+                "$PROMETHEUS_PUSHGATEWAY_URL/metrics/job/$PROMETHEUS_JOB_NAME" \
+                --data-binary @-
+        then
+            log_line WARNING "Failed to push metric $metric to Pushgateway" >&2
+        fi
     done
 
     # Put metrics in the log if running at DEBUG level.
@@ -142,6 +145,8 @@ $metric{label=\"ovn-backup\"} $(get_metric "$metric")" | \
     do
         log_line DEBUG "run end metric $read_metric"
     done
+
+    return 0
 }
 
 run_snapshot() {
