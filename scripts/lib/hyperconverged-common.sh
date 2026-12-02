@@ -2281,9 +2281,9 @@ ANSIBLE_EOF
 
 function telemetrySetup() {
     # Install/configure the prerequisites the lab needs for telemetry.
-    # Usage: telemetrySetup <rook_ceph_loop_size_gib>
+    # Usage: telemetrySetup <rook_ceph_loop_dev_size_gib>
     #
-    # <rook_ceph_loop_size_gib> = 0 (the default) skips the whole function.
+    # <rook_ceph_loop_dev_size_gib> = 0 (the default) skips the whole function.
     # A positive value runs every step below, with an N GiB loop device per
     # node for Rook-Ceph.
     #
@@ -2330,18 +2330,18 @@ function telemetrySetup() {
     # PVCs, and Gnocchi needs Keystone from setup-openstack.sh. The kubespray
     # lab calls it after deployTrove.
 
-    local rook_ceph_loop_size="${1:-0}"
+    local rook_ceph_loop_dev_size="${1:-0}"
 
-    if ! [[ "${rook_ceph_loop_size}" =~ ^[0-9]+$ ]]; then
+    if ! [[ "${rook_ceph_loop_dev_size}" =~ ^[0-9]+$ ]]; then
         echo "ERROR: telemetrySetup: rook-ceph loop size must be 0 or a positive whole number of GiB (got '${rook_ceph_loop_size}')" >&2
         return 1
     fi
-    rook_ceph_loop_size=$((10#${rook_ceph_loop_size}))
+    rook_ceph_loop_dev_size=$((10#${rook_ceph_loop_dev_size}))
 
     # Gate for the whole function: 0 (the default) means telemetry is not
     # wanted, and Gnocchi/Ceilometer need Rook-Ceph anyway.
-    if [ "${rook_ceph_loop_size}" -eq 0 ]; then
-        echo "Skipping telemetry setup: HYPERCONVERGED_ROOK_CEPH_LOOP_SIZE is 0"
+    if [ "${rook_ceph_loop_dev_size}" -eq 0 ]; then
+        echo "Skipping telemetry setup: Rook-Ceph loop device size is 0"
         return 0
     fi
 
@@ -2481,25 +2481,25 @@ EOC
     #########################################################################
     # Rook-Ceph
     #########################################################################
-    echo "Creating /dev/loop500 on each lab node (size: ${rook_ceph_loop_size}G)..."
+    echo "Creating /dev/loop500 on each lab node (size: ${rook_ceph_loop_dev_size}G)..."
     {
         # Only these two values are expanded locally; everything below the
         # quoted 'EOLOOP' delimiter is sent to the jump host verbatim.
         echo "LAB_NAME_PREFIX='${LAB_NAME_PREFIX}'"
-        echo "ROOK_LOOP_SIZE='${rook_ceph_loop_size}G'"
+        echo "ROOK_LOOP_DEV_SIZE='${rook_ceph_loop_dev_size}G'"
         cat <<'EOLOOP'
 set -e
 cat > /tmp/install-loop500.sh <<'EOINSTALL'
 #!/usr/bin/env bash
 # Usage: install-loop500.sh <size>   (run as root on a lab node)
 set -euo pipefail
-LOOP_SIZE="${1:-20G}"
+LOOP_DEV_SIZE="${1:-20G}"
 
 cat > /usr/local/sbin/setup-loop500.sh <<'EOSETUP'
 #!/usr/bin/env bash
 # Attach /dev/loop500 to its backing file (idempotent).
 set -euo pipefail
-LOOP_SIZE="${1:-20G}"
+LOOP_DEV_SIZE="${1:-20G}"
 LOOP_DIR=/var/lib/ceph-loop
 LOOP_FILE="${LOOP_DIR}/loop500.img"
 LOOP_DEV=/dev/loop500
@@ -2507,7 +2507,7 @@ LOOP_DEV=/dev/loop500
 modprobe loop
 mkdir -p "${LOOP_DIR}"
 # Sparse file: only consumes disk as Ceph writes to it.
-[ -f "${LOOP_FILE}" ] || truncate -s "${LOOP_SIZE}" "${LOOP_FILE}"
+[ -f "${LOOP_FILE}" ] || truncate -s "${LOOP_DEV_SIZE}" "${LOOP_FILE}"
 if [ ! -b "${LOOP_DEV}" ]; then
     mknod -m 0660 "${LOOP_DEV}" b 7 500
     chown root:disk "${LOOP_DEV}"
@@ -2530,7 +2530,7 @@ Before=kubelet.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/setup-loop500.sh ${LOOP_SIZE}
+ExecStart=/usr/local/sbin/setup-loop500.sh ${LOOP_DEV_SIZE}
 
 [Install]
 WantedBy=multi-user.target
