@@ -42,6 +42,8 @@ swift:
     digest: sha256:8c14b10ddf29209e1c03d972da4a221885de81fa59341801d86ab41474d01f1c
     pullPolicy: IfNotPresent
   authUrl: ""
+  # The TempAuth user needs permission to create and update the Swift container.
+  # The uploader runs `swift post` even when the container already exists.
   user: ""
   container: test-ovn-backup
   existingSecret: ovn-backup-swift-tempauth-account
