@@ -35,7 +35,8 @@ swift:
   enabled: false
   image:
     repository: ghcr.io/rackerlabs/genestack-images/openstack-client
-    tag: 2026.1-latest
+    tag: "" # Set to override the pinned digest with a tag.
+    digest: sha256:8c14b10ddf29209e1c03d972da4a221885de81fa59341801d86ab41474d01f1c
     pullPolicy: IfNotPresent
   authUrl: ""
   user: ""
