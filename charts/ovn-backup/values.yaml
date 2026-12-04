@@ -10,7 +10,10 @@ nodeSelector:
   kube-ovn/role: master
 
 podSecurityContext:
+  # Swift uploads require a PVC that honors fsGroup or is provisioned so this
+  # group can read and write the shared backup data and new files inherit it.
   fsGroup: 42424
+  # On existing PVCs, a matching volume root skips repair of nested permissions.
   fsGroupChangePolicy: OnRootMismatch
 
 persistence:
