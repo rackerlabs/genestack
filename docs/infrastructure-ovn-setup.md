@@ -393,10 +393,30 @@ remain in place because the updated CronJob reads only `ST_KEY` from the
 Secret. The authentication URL and username must still be configured through
 `swift.authUrl` and `swift.user` in the Helm overrides.
 
-Swift upload uses the existing script's `kubectl exec` workflow against the
-`openstack-admin-client` pod in the `openstack` namespace. That pod and its
-Swift client must exist, and the `ovn` ServiceAccount must be authorized to
-exec into it. No Swift Secret is required while `swift.enabled` is `false`.
+Use Swift credentials that can create and update the backup container in the
+target account. The uploader runs `swift post` on every upload run, even when
+the container already exists. A container ACL that only grants object writes
+is insufficient. A TempAuth account admin has the required permissions.
+
+When Swift upload is enabled, the Kube-OVN image runs the snapshot phase as an
+init container and the OpenStack client image uploads the resulting files from
+the shared backup volume. The backup job does not depend on the
+`openstack-admin-client` pod. No Swift Secret or OpenStack client container is
+required while `swift.enabled` is `false`.
+
+With Swift enabled, use a backup PVC whose storage driver applies the Pod's
+`fsGroup` (GID `42424` by default), or provision the volume so that group
+already has the required access and new files and directories inherit it.
+The uploader needs to read the backup archives, write the shared metrics and
+log files, and create an `.uploaded` marker in each pair directory.
+
+On volumes where Kubernetes manages ownership, `OnRootMismatch` skips
+recursive permission changes whenever the volume root already matches,
+including on the first run with an existing PVC. Check the permissions of
+existing files and directories as well as the root, and correct them before
+enabling Swift. For CSI drivers that apply the group at mount time,
+`fsGroupChangePolicy` has no effect.
+[Kubernetes volume permission guidance](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#configure-volume-permission-and-ownership-change-policy-for-pods)
 
 Install or upgrade the release from the Genestack checkout:
 

@@ -9,6 +9,13 @@ serviceAccountName: ovn
 nodeSelector:
   kube-ovn/role: master
 
+podSecurityContext:
+  # Swift uploads require a PVC that honors fsGroup or is provisioned so this
+  # group can read and write the shared backup data and new files inherit it.
+  fsGroup: 42424
+  # On existing PVCs, a matching volume root skips repair of nested permissions.
+  fsGroupChangePolicy: OnRootMismatch
+
 persistence:
   create: false
   claimName: ovndb-backup
@@ -29,11 +36,18 @@ prometheus:
 
 swift:
   enabled: false
+  image:
+    repository: ghcr.io/rackerlabs/genestack-images/openstack-client
+    tag: "" # Set to override the pinned digest with a tag.
+    digest: sha256:8c14b10ddf29209e1c03d972da4a221885de81fa59341801d86ab41474d01f1c
+    pullPolicy: IfNotPresent
   authUrl: ""
+  # The TempAuth user needs permission to create and update the Swift container.
+  # The uploader runs `swift post` even when the container already exists.
   user: ""
   container: test-ovn-backup
   existingSecret: ovn-backup-swift-tempauth-account
 
 job:
-  backoffLimit: 5
+  backoffLimit: 0
   failedJobsHistoryLimit: 1
