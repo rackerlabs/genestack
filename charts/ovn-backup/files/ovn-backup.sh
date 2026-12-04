@@ -3,6 +3,8 @@
 # The Swift client image runs as GID 42424. Files created by the root-running
 # snapshot container must remain writable through the Pod's fsGroup.
 umask 0002
+PAIRS_DIR="$BACKUP_DIR/pairs"
+SNAPSHOT_STATUS_DIR="/snapshot-status"
 
 log_level() {
     local LEVEL="$1"
@@ -149,144 +151,189 @@ $metric{label=\"ovn-backup\"} $(get_metric "$metric")" | \
     return 0
 }
 
+cleanup_backups() {
+    # Keep the previous retention policy for legacy, unpaired backups.
+    find "$BACKUP_DIR" -path "$PAIRS_DIR" -prune -o -type f \
+        \( -name "*.backup" -o -name "*.backup.gz" \) \
+        -ctime +"$RETENTION_DAYS" -exec rm -f -- {} + || return 1
+
+    local pair age_path expired retired
+    for pair in "$PAIRS_DIR"/.expired-*
+    do
+        [[ -d "$pair" ]] || continue
+        find "$pair" -depth -delete || return 1
+    done
+    for pair in "$PAIRS_DIR"/pair-* "$PAIRS_DIR"/.stage-*
+    do
+        [[ -d "$pair" ]] || continue
+        age_path="$pair"
+        if [[ "${pair##*/}" == pair-* ]]
+        then
+            age_path="$pair/.uploaded"
+            if [[ "$SWIFT_TEMPAUTH_UPLOAD" != "true" && ! -f "$age_path" ]]
+            then
+                age_path="$pair/.local-only"
+            fi
+            [[ -f "$age_path" ]] || continue
+        fi
+        expired=$(find "$age_path" -maxdepth 0 -mtime +"$RETENTION_DAYS" -print) || return 1
+        if [[ -n "$expired" ]]
+        then
+            # Remove the directory from the queue before deleting its files.
+            retired="$PAIRS_DIR/.expired-${pair##*/}"
+            mv -- "$pair" "$retired" && find "$retired" -depth -delete || return 1
+        fi
+    done
+}
+
+save_database() (
+    local database="$1"
+    local output_dir="$2"
+    mkdir "$output_dir" && cd "$output_dir" || return 1
+    if ! /kube-ovn/kubectl-ko "$database" backup
+    then
+        log_line ERROR "$database backup failed"
+        return 1
+    fi
+    local files=( ./*.backup )
+    if [[ ${#files[@]} -ne 1 || ! -f "${files[0]}" || ! -s "${files[0]}" ]]
+    then
+        log_line ERROR "Expected one nonempty $database backup"
+        return 1
+    fi
+    mv -- "${files[0]}" "../$database.backup" || return 1
+    cd .. && rmdir "$output_dir" || return 1
+    if ! gzip "$database.backup" || ! chmod g+r "$database.backup.gz"
+    then
+        log_line ERROR "Unable to prepare compressed $database backup"
+        return 1
+    fi
+)
+
+save_pair() {
+    local stage pair_id
+    stage=$(mktemp -d "$PAIRS_DIR/.stage-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX") || return 1
+    pair_id="pair-${stage##*/.stage-}"
+
+    # Publish by rename on the PVC so the queue only sees complete pairs.
+    if chmod g+rwx "$stage" &&
+        save_database nb "$stage/nb" &&
+        save_database sb "$stage/sb" &&
+        printf '%s\n' nb.backup.gz sb.backup.gz > "$stage/complete" &&
+        { [[ "$SWIFT_TEMPAUTH_UPLOAD" == "true" ]] || touch "$stage/.local-only"; } &&
+        [[ ! -e "$PAIRS_DIR/$pair_id" ]] &&
+        mv -- "$stage" "$PAIRS_DIR/$pair_id"
+    then
+        log_line INFO "Saved backup pair $pair_id"
+        return 0
+    fi
+    find "$stage" -depth -delete
+    return 1
+}
+
 run_snapshot() {
     PHASE="snapshot"
     init_metrics
-    trap finalize_and_upload_metrics EXIT INT TERM HUP
+    trap finalize_and_upload_metrics EXIT
+    trap 'exit 1' INT TERM HUP
 
     increment run_count
     timestamp_metric run_timestamp
 
-    # Delete old backup files on volume.
-    cd "$BACKUP_DIR" || exit 2
-    [[ -e "$BACKUP_DIR/last_upload" ]] || touch "$BACKUP_DIR/last_upload" || exit 3
-    find "$BACKUP_DIR" -type f \
-        \( -name "*.backup" -o -name "*.backup.gz" \) \
-        -ctime +"$RETENTION_DAYS" -delete
-
-    # Make a backup in YYYY/MM/DD directory in $BACKUP_DIR.
-    YMD="$(date +"%Y/%m/%d")"
-    # kubectl-ko creates backups in $PWD, so we cd first.
-    mkdir -p "$YMD" && cd "$YMD" || exit 2
-
-    # Treat creating and compressing both backups as one operation. If any step
-    # fails, increment the failure count and return a nonzero status.
-    FAILED=false
-    if ! /kube-ovn/kubectl-ko nb backup
+    if mkdir -p "$PAIRS_DIR" && cleanup_backups && save_pair
     then
-        log_line ERROR "nb backup failed"
-        FAILED=true
-    fi
-    if ! /kube-ovn/kubectl-ko sb backup
-    then
-        log_line ERROR "sb backup failed"
-        FAILED=true
-    fi
-    # Compress the OVN backups, if created successfully, before uploading.
-    while IFS= read -r -d '' file
-    do
-        if gzip "$file"
+        if [[ "$SWIFT_TEMPAUTH_UPLOAD" != "true" ]] ||
+            touch "$SNAPSHOT_STATUS_DIR/succeeded"
         then
-          log_line INFO "$file compressed successfully to ${file}.gz"
-        else
-          log_line ERROR "Error compressing $file"
-          FAILED=true
+            increment save_pairs_to_disk_success_count
+            timestamp_metric save_pairs_to_disk_success_timestamp
+            return 0
         fi
-    done < <(find . -type f -name "*.backup" -print0)
-
-    if [[ "$FAILED" == "true" ]]
-    then
-        increment save_pairs_to_disk_failure_count
-        timestamp_metric save_pairs_to_disk_failure_timestamp
-    else
-        increment save_pairs_to_disk_success_count
-        timestamp_metric save_pairs_to_disk_success_timestamp
+        log_line ERROR "Unable to pass snapshot status to uploader"
     fi
 
-    [[ "$FAILED" != "true" ]]
+    log_line ERROR "Unable to save a complete OVN backup pair"
+    increment save_pairs_to_disk_failure_count
+    timestamp_metric save_pairs_to_disk_failure_timestamp
+    # The uploader reports the missing success marker after draining the queue.
+    [[ "$SWIFT_TEMPAUTH_UPLOAD" == "true" ]]
+}
+
+upload_object() {
+    local file="$1" object="$2" delete_at="$3"
+    if "$SWIFT" upload "$CONTAINER" --object-name "$object" -H "X-Delete-At:$delete_at" - < "$file"
+    then
+        log_line INFO "Uploaded $object"
+        return 0
+    fi
+    log_line ERROR "Failed to upload $object to $CONTAINER"
+    return 1
+}
+
+upload_pair() {
+    local pair="$1" prefix="pairs/${1##*/}" delete_at failed=0
+    if [[ ! -s "$pair/nb.backup.gz" || ! -s "$pair/sb.backup.gz" || ! -s "$pair/complete" ]]
+    then
+        log_line ERROR "Incomplete queued pair $pair"
+        return 1
+    fi
+    delete_at=$(( $(date +%s) + RETENTION_DAYS * 86400 ))
+    upload_object "$pair/nb.backup.gz" "$prefix/nb.backup.gz" "$delete_at" || failed=1
+    upload_object "$pair/sb.backup.gz" "$prefix/sb.backup.gz" "$delete_at" || failed=1
+    [[ "$failed" == 0 ]] || return 1
+    upload_object "$pair/complete" "$prefix/complete" "$delete_at" || return 1
+    touch "$pair/.uploaded"
 }
 
 run_upload() {
     PHASE="upload"
     SWIFT="/var/lib/openstack/bin/swift"
     init_metrics
-    trap finalize_and_upload_metrics EXIT INT TERM HUP
+    trap finalize_and_upload_metrics EXIT
+    trap 'exit 1' INT TERM HUP
 
-    cd "$BACKUP_DIR" || exit 2
     increment upload_attempt_count
     timestamp_metric upload_attempt_timestamp
 
-    upload_failed() {
-        log_line ERROR "$1"
-        increment upload_pairs_failure_count
-        timestamp_metric upload_pairs_failure_timestamp
-    }
-
     # Swift POST creates the container when absent and succeeds harmlessly when
     # it already exists. Treat any failure as fatal before attempting uploads.
-    if ! $SWIFT post "$CONTAINER"
+    if ! "$SWIFT" post "$CONTAINER"
     then
-        upload_failed "Unable to access or create Swift container $CONTAINER"
-        return 1
-    fi
-
-    local UPLOAD_LIST
-    if ! UPLOAD_LIST=$(mktemp)
-    then
-        upload_failed "Unable to create temporary upload list"
-        return 1
-    fi
-
-    # Finish the scan before uploading so a partial result cannot advance the marker.
-    if ! find . -type f -name "*.backup.gz" -newer "$BACKUP_DIR/last_upload" -print0 > "$UPLOAD_LIST"
-    then
-        rm -f -- "$UPLOAD_LIST"
-        upload_failed "Unable to scan $BACKUP_DIR for backups to upload"
-        return 1
-    fi
-    if [[ ! -s "$UPLOAD_LIST" ]]
-    then
-        rm -f -- "$UPLOAD_LIST"
-        log_line INFO "No backups to upload"
-        return 0
-    fi
-
-    # upload_file uploads $1 to the container.
-    upload_file() {
-        local FILE="$1"
-        local OBJECT_NAME="${FILE#./}"
-        # Delete the Swift object RETENTION_DAYS after upload.
-        local DELETE_AFTER=$((RETENTION_DAYS * 86400))
-        if $SWIFT upload "$CONTAINER" --object-name "$OBJECT_NAME" -H "X-Delete-After:$DELETE_AFTER" - < "$FILE"
-        then
-          log_line INFO "SUCCESSFUL UPLOAD $FILE as object $OBJECT_NAME to container $CONTAINER"
-        else
-          log_line ERROR "FAILURE API swift exited $? uploading $FILE as $OBJECT_NAME to container $CONTAINER"
-          FAILED_UPLOAD=true
-        fi
-    }
-
-    FAILED_UPLOAD=false
-    while IFS= read -r -d '' file
-    do
-        upload_file "$file"
-    done < "$UPLOAD_LIST"
-    rm -f -- "$UPLOAD_LIST"
-
-    if [[ "$FAILED_UPLOAD" == "true" ]]
-    then
+        log_line ERROR "Unable to access or create Swift container $CONTAINER"
         increment upload_pairs_failure_count
         timestamp_metric upload_pairs_failure_timestamp
         return 1
     fi
-    if ! touch "$BACKUP_DIR/last_upload"
+
+    local pair result=0
+    if [[ -e "$PAIRS_DIR" && ( ! -r "$PAIRS_DIR" || ! -x "$PAIRS_DIR" ) ]]
     then
-        upload_failed "Unable to update $BACKUP_DIR/last_upload"
+        log_line ERROR "Unable to scan $PAIRS_DIR for backup pairs"
+        increment upload_pairs_failure_count
+        timestamp_metric upload_pairs_failure_timestamp
         return 1
     fi
+    for pair in "$PAIRS_DIR"/pair-*
+    do
+        [[ -d "$pair" && ! -f "$pair/.uploaded" ]] || continue
+        if upload_pair "$pair"
+        then
+            increment upload_pairs_success_count
+            timestamp_metric upload_pairs_success_timestamp
+        else
+            log_line ERROR "Backup pair remains pending: $pair"
+            increment upload_pairs_failure_count
+            timestamp_metric upload_pairs_failure_timestamp
+            result=1
+        fi
+    done
 
-    increment upload_pairs_success_count
-    timestamp_metric upload_pairs_success_timestamp
+    if [[ ! -f "$SNAPSHOT_STATUS_DIR/succeeded" ]]
+    then
+        log_line ERROR "Current snapshot failed"
+        result=1
+    fi
+    return "$result"
 }
 
 if [[ "$LOG_LEVEL" == "DEBUG" ]]

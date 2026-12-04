@@ -17,11 +17,28 @@ PVC; it can optionally create a retained PVC. Follow
 [Deploy Open vSwitch OVN](infrastructure-ovn-setup.md#back-up-the-ovn-databases)
 for storage, configuration, and installation instructions.
 
+Each backup run publishes a directory under `pairs/` on the PVC only after
+both databases have been backed up and compressed. With Swift enabled, each
+run attempts all pending pairs, including after a failed snapshot. The job
+fails after those attempts if the snapshot or any upload failed. Pending pairs
+stay on the PVC until uploaded, even past the configured retention age.
+Monitor PVC usage during extended Swift outages.
+
+Older backups in the date-based directory layout remain available under the
+existing local retention policy. They lack a shared run ID, so the new queue
+only picks up pairs created by the updated chart. Copy any needed legacy
+backups off the PVC before they expire.
+
 ## Restoration and recovery
 
 Consider enabling the chart's optional Swift upload or otherwise copying
 backups off the cluster, because cluster problems could interfere with access
 to the _PersistentVolume_ during recovery.
+
+In Swift, select a `pairs/pair-*/` prefix with a `complete` object and both
+`nb.backup.gz` and `sb.backup.gz`. The uploader writes `complete` after both
+archives are uploaded. Download and decompress both archives from the same
+prefix before following the restore procedure.
 
 ### Recovering when a majority of OVN DB nodes work fine
 
