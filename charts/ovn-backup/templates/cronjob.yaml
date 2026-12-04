@@ -35,6 +35,8 @@ spec:
                 name: ovn-backup-script
                 defaultMode: 493
 {{- if .Values.swift.enabled }}
+            - name: snapshot-status
+              emptyDir: {}
           initContainers:
             - name: ovn-central-backup
               image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -50,6 +52,8 @@ spec:
                   mountPath: {{ .Values.backup.directory | quote }}
                 - name: backup-script
                   mountPath: /backup-script
+                - name: snapshot-status
+                  mountPath: /snapshot-status
           containers:
             - name: swift-upload
               {{- with .Values.swift.image }}
@@ -81,6 +85,9 @@ spec:
                   mountPath: {{ .Values.backup.directory | quote }}
                 - name: backup-script
                   mountPath: /backup-script
+                - name: snapshot-status
+                  mountPath: /snapshot-status
+                  readOnly: true
 {{- else }}
           containers:
             - name: ovn-central-backup
