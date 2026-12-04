@@ -52,7 +52,13 @@ spec:
                   mountPath: /backup-script
           containers:
             - name: swift-upload
-              image: "{{ .Values.swift.image.repository }}:{{ .Values.swift.image.tag }}"
+              {{- with .Values.swift.image }}
+              {{- if .tag }}
+              image: {{ printf "%s:%s" .repository .tag | quote }}
+              {{- else }}
+              image: {{ printf "%s@%s" .repository .digest | quote }}
+              {{- end }}
+              {{- end }}
               imagePullPolicy: {{ .Values.swift.image.pullPolicy }}
               command:
                 - /backup-script/ovn-backup.sh
