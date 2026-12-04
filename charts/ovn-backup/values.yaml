@@ -44,5 +44,5 @@ swift:
   existingSecret: ovn-backup-swift-tempauth-account
 
 job:
-  backoffLimit: 5
+  backoffLimit: 0
   failedJobsHistoryLimit: 1

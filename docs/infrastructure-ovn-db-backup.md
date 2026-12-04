@@ -20,9 +20,11 @@ for storage, configuration, and installation instructions.
 Each backup run publishes a directory under `pairs/` on the PVC only after
 both databases have been backed up and compressed. With Swift enabled, each
 run attempts all pending pairs, including after a failed snapshot. The job
-fails after those attempts if the snapshot or any upload failed. Pending pairs
-stay on the PVC until uploaded, even past the configured retention age.
-Monitor PVC usage during extended Swift outages.
+fails after those attempts if the snapshot or any upload failed. The chart
+defaults to `job.backoffLimit: 0`, so a failed Job has no automatic Pod
+retries. The next scheduled or manually started run retries any pending
+pairs. Pending pairs stay on the PVC until uploaded, even past the configured
+retention age. Monitor PVC usage during extended Swift outages.
 
 Older backups in the date-based directory layout remain available under the
 existing local retention policy. They lack a shared run ID, so the new queue
