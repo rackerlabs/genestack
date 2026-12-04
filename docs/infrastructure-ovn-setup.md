@@ -393,6 +393,11 @@ remain in place because the updated CronJob reads only `ST_KEY` from the
 Secret. The authentication URL and username must still be configured through
 `swift.authUrl` and `swift.user` in the Helm overrides.
 
+Use Swift credentials that can create and update the backup container in the
+target account. The uploader runs `swift post` on every upload run, even when
+the container already exists. A container ACL that only grants object writes
+is insufficient. A TempAuth account admin has the required permissions.
+
 When Swift upload is enabled, the Kube-OVN image runs the snapshot phase as an
 init container and the OpenStack client image uploads the resulting files from
 the shared backup volume. The backup job does not depend on the
