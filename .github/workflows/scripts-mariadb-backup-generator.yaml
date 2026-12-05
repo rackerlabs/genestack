@@ -1,0 +1,35 @@
+name: Script tests for the MariaDB per-database backup generator
+on:
+  pull_request:
+    paths:
+      - scripts/individual_mariadb_backup_cr_generator.sh
+      - scripts/tests/test-individual_mariadb_backup_cr_generator.sh
+      - base-kustomize/mariadb-cluster/**
+      - .github/workflows/scripts-mariadb-backup-generator.yaml
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run ShellCheck
+        run: |
+          shellcheck --version
+          shellcheck --severity=warning \
+            scripts/individual_mariadb_backup_cr_generator.sh \
+            scripts/tests/test-individual_mariadb_backup_cr_generator.sh
+  functional:
+    name: Functional tests (fake kubectl + kustomize build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Kustomize Install
+        working-directory: /usr/local/bin/
+        run: |
+          if [ ! -f /usr/local/bin/kustomize ]; then
+            curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | sudo bash
+          fi
+      - name: Run generator tests
+        run: bash scripts/tests/test-individual_mariadb_backup_cr_generator.sh

@@ -1,0 +1,43 @@
+---
+features:
+  - |
+    Added ``scripts/individual_mariadb_backup_cr_generator.sh``, which creates
+    one mariadb-operator ``Backup`` resource per application database in the
+    ``mariadb-cluster`` MariaDB cluster. It works for Galera and
+    Primary/Replica clusters. Each database gets its own schedule, storage
+    and backup history, and can be restored on its own with a ``Restore``
+    that sets ``database``.
+
+    * Databases are discovered from the running cluster. System databases
+      and anything in ``EXCLUDE_DATABASES`` are skipped.
+    * Generated backups dump with ``--single-transaction --routines
+      --triggers --events`` and run on ``openstack-control-plane`` nodes.
+    * Schedules are staggered by ``SCHEDULE_STAGGER_MINUTES``. The script
+      exits with an error if the stagger would move a backup past midnight.
+    * Existing ``Backup`` resources are never regenerated or changed.
+    * With ``GENERATE_S3_PATCHES=true``, per-database S3 patches are written
+      to the MariaDB overlay, storing each database under
+      ``<S3_PREFIX_BASE>/<database>/``.
+    * ``PRUNE_ORPHANED_BACKUPS=true`` removes backups for databases that no
+      longer exist. Only resources labeled
+      ``app.kubernetes.io/managed-by: mariadb-backup-discovery`` are deleted.
+
+    See the "MariaDB Per-Database Backups" operations page for usage.
+upgrade:
+  - |
+    Running the per-database backup generator adds a ``mariadb-backups``
+    entry to the MariaDB base ``kustomization.yaml``. After that, applying
+    the base, the ``galera`` kustomization, or an overlay built on them also
+    applies the per-database ``Backup`` resources.
+  - |
+    The all-databases ``mariadb-backup`` resource keeps running alongside the
+    per-database backups until you retire it, which doubles dump load and
+    storage. Once every database has its own ``Backup``, run the generator
+    with ``SUSPEND_LEGACY_BACKUP=true`` to suspend it (reversible), or remove
+    ``mariadb-backup.yaml`` from your MariaDB kustomization.
+  - |
+    mariadb-operator does not allow ``spec.storage`` to change on an existing
+    ``Backup``. To store per-database backups in S3, run the generator with
+    ``GENERATE_S3_PATCHES=true AUTO_APPLY=false`` and apply the MariaDB
+    overlay. To move an existing PVC-based per-database backup to S3, delete
+    its ``Backup`` resource first.
