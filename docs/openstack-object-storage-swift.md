@@ -33,11 +33,68 @@ Topics include Swift CLI, S3cmd, rclone setup.
 # **Advanced Features**
 
 
-## **Object Versioning**:
+## Object versioning
 
-Swift allows the end user to store multiple versions of the same object so you can recover from an unintended overwrite or rollback of an object to an earlier date in time.  Object versioning works with any type of content uploaded to Swift.
+Swift keeps multiple versions of an object so you can recover from an overwrite or deletion. The container header determines where Swift stores versions and what happens when you delete an object.
 
-**Example Using `X-Versions-Location`**
+| Header | Where versions are stored | Effect of an object `DELETE` |
+| --- | --- | --- |
+| `X-Versions-Enabled: true` | A hidden container managed by Swift | Swift records a delete marker and removes the object from the normal listing. Previous versions remain available by version ID. |
+| `X-Versions-Location: <archive>` | A separate archive container you create | Swift removes the current version and makes the newest archived version current, if one exists. |
+| `X-History-Location: <archive>` | A separate archive container you create | Swift archives the current version, records a delete marker, and removes the object from the normal listing. |
+
+### Swift-managed versioning with `X-Versions-Enabled`
+
+Use this mode in regions that advertise `object_versioning` in Swift's `/info` response. Use a new container or an existing container without an `X-Versions-Location` or `X-History-Location` setting. The first enable request creates the hidden versions container.
+
+In the examples below, set `publicURL` to your Swift account URL, including `/v1/AUTH_<project-id>`, and `token` to your OpenStack authentication token.
+
+Send `X-Versions-Enabled: true` with `PUT` to create a versioned container.
+
+```bash
+curl -i -X PUT -H "X-Auth-Token: $token" -H "Content-Length: 0" \
+  -H "X-Versions-Enabled: true" "$publicURL/versioned-demo"
+```
+
+For an existing container, use `POST` with the same header. A container `HEAD` request reports `X-Versions-Enabled: True` when enabled or `X-Versions-Enabled: False` when suspended.
+
+```bash
+curl -i -X POST -H "X-Auth-Token: $token" \
+  -H "X-Versions-Enabled: true" "$publicURL/versioned-demo"
+```
+
+Each upload to an object path creates a version while versioning is enabled. A normal object `GET` returns the current version. To list the versions of `my_object`, query the container with `versions` and look for rows whose `name` matches `my_object`.
+
+```bash
+curl -fsS -G -H "X-Auth-Token: $token" --data-urlencode "versions=" \
+  --data-urlencode "format=json" --data-urlencode "prefix=my_object" \
+  "$publicURL/versioned-demo"
+```
+
+Copy the `version_id` of a data version from the listing into `version_id` below. A `GET` with that ID downloads the version. An empty `PUT` with a valid, non-null version ID makes that version current and keeps the other versions in history.
+
+```bash
+version_id='VERSION_ID_FROM_LISTING'
+curl -fsS -G -H "X-Auth-Token: $token" --data-urlencode "version-id=$version_id" \
+  "$publicURL/versioned-demo/my_object" -o my_object.previous
+curl -i -G -X PUT -H "X-Auth-Token: $token" -H "Content-Length: 0" \
+  --data-urlencode "version-id=$version_id" "$publicURL/versioned-demo/my_object"
+```
+
+To suspend versioning, send `X-Versions-Enabled: false` in a container `POST`. New writes are unversioned and existing versions remain available and continue to use storage. Send `X-Versions-Enabled: true` again to resume versioning.
+
+```bash
+curl -i -X POST -H "X-Auth-Token: $token" \
+  -H "X-Versions-Enabled: false" "$publicURL/versioned-demo"
+```
+
+A `DELETE` with `version-id` permanently removes that specific entry. To delete a versioned container, suspend versioning and remove all objects and versions, including delete markers. See the [Swift object versioning API](https://docs.openstack.org/swift/latest/middleware.html#object-versioning-api) or [manage object versioning in Skyline](storage-object-store-skyline-gui.md#manage-object-versioning).
+
+### Legacy archive-container versioning
+
+Each legacy mode uses one archive container specified by the header. The examples below show how the two modes handle deletion.
+
+#### Example using `X-Versions-Location`
 
 1. Create a container named '*current*':
 
@@ -163,7 +220,7 @@ Date: Thu, 23 Jan 2014 21:51:41 GMT
 
       This next-most current version carries with it any metadata last set on it. If want to completely remove an object and you have five versions of it, you must **DELETE** it five times.
 
-**Example Using `X-History-Location`**
+#### Example using `X-History-Location`
 
 1. Create '*current*' container:
 
@@ -294,23 +351,13 @@ Date: Thu, 23 Jan 2014 21:51:41 GMT
       In addition to the two previous versions of the object, the archive container has a “delete marker” to record when the object was deleted.
       To permanently delete a previous version, issue a **DELETE** to the version in the archive container.
 
-**Disabling Object Versioning**
+#### Disable legacy versioning
 
-To disable object versioning for the `current` container, remove its `X-Versions-Location` metadata header by sending an empty key value.
+To clear either legacy archive setting on the `current` container, send `X-Remove-Versions-Location` with a non-empty value. The archive container and its stored objects remain available.
 
-```
-# curl -i $publicURL/current -X PUT -H "Content-Length: 0" -H "X-Auth-Token: $token" -H "X-Versions-Location: "
-```
-
-```
-HTTP/1.1 202 Accepted
-Content-Length: 76
-Content-Type: text/html; charset=UTF-8
-X-Trans-Id: txe2476de217134549996d0-0052e19038
-X-Openstack-Request-Id: txe2476de217134549996d0-0052e19038
-Date: Thu, 23 Jan 2014 21:57:12 GMT
-
-<html><h1>Accepted</h1><p>The request is accepted for processing.</p></html>
+```bash
+curl -i -X POST -H "X-Auth-Token: $token" \
+  -H "X-Remove-Versions-Location: true" "$publicURL/current"
 ```
 
 ------
