@@ -52,6 +52,12 @@ fi
 
 export LAB_NAME_PREFIX="${LAB_NAME_PREFIX:-hyperconverged}"
 
+# Telemetry setup requires an appropriately sized loop device
+ROOK_CEPH_LOOP_DEV_SIZE=0
+if [[ "${HYPERCONVERGED_TELEMETRY_SETUP}" = "true" ]]; then
+    ROOK_CEPH_LOOP_DEV_SIZE=20
+fi
+
 #############################################################################
 # Create OpenStack Infrastructure (Common)
 #############################################################################
@@ -735,6 +741,7 @@ all:
         kube_ovn_central_hosts: '{{ groups["ovn_network_nodes"] }}'
         kube_ovn_default_interface_name: br-mgmt
         kube_ovn_iface: br-mgmt
+        lab_tenant_egress_snat_enabled: true
       children:
         broken_etcd:
           children: null
@@ -818,6 +825,7 @@ all:
         kube_ovn_central_hosts: '{{ groups["ovn_network_nodes"] }}'
         kube_ovn_default_interface_name: br-mgmt
         kube_ovn_iface: br-mgmt
+        lab_tenant_egress_snat_enabled: true
       children:
         broken_etcd:
           children: null
@@ -1041,6 +1049,16 @@ if [ "${TEST_LEVEL}" = "off" ]; then
     # Trove Setup & Installation
     # Must be run after the flat network has been created
     deployTrove "RegionOne" "flat" "false" "trove.cluster.local" "internal"
+
+    # Telemetry Setup (common function)
+    # Runs last, after OpenStack and Trove, matching the manual workflow.
+    # Does nothing when ROOK_CEPH_LOOP_DEV_SIZE is 0 (the
+    # default). When it is > 0, installs Redis (operator, replication,
+    # sentinel), Postgres (operator, postgres-cluster), Rook-Ceph with an
+    # 20 GiB loop device per node, the ceph-etc ConfigMap, Gnocchi, Ceilometer
+    # and their CLI clients. ROOK_CEPH_LOOP_DEV_SIZE is set based on
+    # HYPERCONVERGED_TELEMETRY_SETUP.
+    telemetrySetup "${ROOK_CEPH_LOOP_DEV_SIZE}"
 
 else
     # Wait for Nova and Neutron APIs to be ready before proceeding

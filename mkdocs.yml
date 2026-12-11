@@ -135,11 +135,13 @@ nav:
       - Release 2026.2.0: release-2026.2.0.md
       - Release 2026.3.0: release-2026.3.0.md
       - Release 2026.3.1: release-2026.3.1.md
+      - Release 2026.3.2: release-2026.3.2.md
       - Product Matrix: product-matrix.md
       - Product Matrix 2026.1.0: product-matrix-2026.1.0.md
       - Product Matrix 2026.2.0: product-matrix-2026.2.0.md
       - Product Matrix 2026.3.0: product-matrix-2026.3.0.md
       - Product Matrix 2026.3.1: product-matrix-2026.3.1.md
+      - Product Matrix 2026.3.2: product-matrix-2026.3.2.md
   - Design Guide:
       - Introduction: openstack-cloud-design-intro.md
       - SDLC: sdlc.md
@@ -268,10 +270,10 @@ nav:
               - OpenStack Exporter: openstack-exporter.md
               - OpenStack Metrics Exporter: prometheus-openstack-metrics-exporter.md
               - Ironic Prometheus Exporter: openstack-ironic-monitoring.md
+              - Ironic Python Agent Log Redactor: openstack-ironic-python-agent-log-redactor.md
               - Custom Node Metrics: prometheus-custom-node-metrics.md
               - Pushgateway: prometheus-pushgateway.md
               - Barbican Exporter: openstack-barbican-exporter.md
-              - Designate Exporter: openstack-designate-exporter.md
               - Alert Manager Examples:
                   - alertmanager-slack.md
                   - alertmanager-msteams.md
@@ -304,6 +306,7 @@ nav:
               - Updating Kube OVN to Helm: k8s-cni-kube-ovn-helm-conversion.md
           - MariaDB:
               - Operations: infrastructure-mariadb-ops.md
+              - Per-Database Backups: infrastructure-mariadb-per-database-backups.md
               - Restore with Swift Tempauth: mariadb-backuprestore-from-tempauth.md
               - MariaDB Operator Upgrade Runbook: openstack-mariadb-operator-upgrade.md
           - Gateway API:

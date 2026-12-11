@@ -11,6 +11,9 @@ metadata:
     app: saio
 data:
   swift.conf: |
+    [oslo_messaging_notifications]
+    driver = {{ oslo_messaging_notifications_driver }}
+
     [swift-hash]
     swift_hash_path_prefix = {{ swift_hash_path_prefix }}
     swift_hash_path_suffix = {{ swift_hash_path_suffix }}
@@ -248,6 +251,11 @@ spec:
       labels:
         app: saio
         application: swift
+      annotations:
+        # Config is mounted via subPath, which never refreshes, and ConfigMap
+        # changes alone do not roll a Deployment. Changing this hash forces a
+        # new pod whenever the generated config values change.
+        checksum/saio-config: "{{ (swift_keystone_password ~ swift_hash_path_prefix ~ swift_hash_path_suffix ~ swift_keystone_auth_url ~ oslo_messaging_notifications_driver) | hash('sha256') }}"
     spec:
       containers:
         - name: saio

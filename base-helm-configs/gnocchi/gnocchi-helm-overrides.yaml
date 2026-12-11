@@ -69,10 +69,11 @@ conf:
         &sentinel_fallback=redis-sentinel-sentinel-1.redis-sentinel-sentinel-headless.redis-systems.svc.cluster.local:26379\
         &sentinel_fallback=redis-sentinel-sentinel-2.redis-sentinel-sentinel-headless.redis-systems.svc.cluster.local:26379\
         &db=0"
-  gnocchi_api_wsgi:
-    wsgi:
+  gnocchi_api_uwsgi:
+    uwsgi:
       processes: 2
       threads: 1
+      listen: 256
   paste:
     "app:gnocchiv1":
       paste.app_factory: "gnocchi.rest.app:app_factory"
