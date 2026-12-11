@@ -146,7 +146,7 @@ Environment-specific changes should be placed in an override under
 apply it by upgrading the Ironic deployment:
 
 ```shell
-/opt/genestack/bin/install-ironic.sh
+/opt/genestack/bin/install.sh --service ironic
 ```
 
 ## Exporter Deployment
