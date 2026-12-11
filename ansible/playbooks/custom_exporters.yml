@@ -125,3 +125,23 @@
         cron_file: flex-prometheus-exporters
         state: present
       when: inventory_hostname in groups['openstack_compute_nodes']
+
+    - name: Create a job that runs every 5 minutes to check iSCSI session health and store for metrics collection
+      ansible.builtin.cron:
+        name: "iscsi session inspector"
+        minute: "*/5"
+        user: root
+        job: "{{ venv_python }} {{ exporters_dir }}/iscsi_session_exporter.py --output {{ prom_dir }}/iscsi_sessions.prom"
+        cron_file: flex-prometheus-exporters
+        state: present
+      when: inventory_hostname in groups.get('openstack_compute_nodes', [])
+
+    - name: Create a job that runs every 5 minutes to check tgtd health and store for metrics collection
+      ansible.builtin.cron:
+        name: "tgtd health inspector"
+        minute: "*/5"
+        user: root
+        job: "{{ venv_python }} {{ exporters_dir }}/tgtd_health_exporter.py --output {{ prom_dir }}/tgtd_health.prom"
+        cron_file: flex-prometheus-exporters
+        state: present
+      when: inventory_hostname in groups.get('cinder_storage_nodes', [])
