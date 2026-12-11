@@ -124,6 +124,9 @@ all:
                 controller-02.env1.example.local: null
                 controller-03.env1.example.local: null
         openstack_compute_nodes:  # nodes used for nova compute labeled as openstack-compute-node=enabled
+          # vars:
+          #   enable_iscsi: true
+          #   storage_network_multipath: true  # required when enable_iscsi is true (true or false)
           hosts:
             compute-01.env1.example.local: null
             compute-02.env1.example.local: null

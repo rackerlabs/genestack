@@ -191,18 +191,18 @@ If the LV exists, Cinder is provisioning correctly.
 
 ##  Enable iSCSI & Multipath on Compute Nodes
 
-###  Nova chart overrides
+### Nova chart overrides
 
-Edit `/etc/genestack/helm-configs/nova/nova-helm-cinder-overrides.yaml`
-
-```yaml
-enable_iscsi: true
-```
-
-#### Optionally Enable Multipath
+Edit `/etc/genestack/helm-configs/nova/nova-helm-cinder-overrides.yaml` and set
+`volume_use_multipath` to match your `storage_network_multipath` setting (`true`
+for multipath, `false` for single-path iSCSI):
 
 ```yaml
-volume_use_multipath: true
+conf:
+  enable_iscsi: true
+  nova:
+    libvirt:
+      volume_use_multipath: true  # Set to false if storage_network_multipath is false
 ```
 
 ### Host services
@@ -210,15 +210,27 @@ volume_use_multipath: true
 Add to inventory and rerun **host‑setup**:
 
 ```yaml
-storage:
+openstack_compute_nodes:
   vars:
     enable_iscsi: true
-    storage_network_multipath: true # optional – uses queue-length policy
+    storage_network_multipath: true  # Required when enable_iscsi is true; set false for single-path iSCSI
 ```
+
+!!! warning "Explicit `storage_network_multipath` Required on Compute Nodes"
+
+    When `enable_iscsi: true` is set on `openstack_compute_nodes`,
+    `storage_network_multipath` **must** be explicitly set to `true` (multipath
+    enabled with `/etc/multipath.conf`) or `false` (single-path iSCSI with
+    `multipathd` disabled). Omitting `storage_network_multipath` causes
+    `host-setup.yml` to fail fast rather than silently falling back to
+    single-path iSCSI.
+
+    On `cinder_storage_nodes`, `host-setup.yml` always keeps `multipathd`
+    stopped and disabled and never writes `/etc/multipath.conf`.
 
 !!! Tip "When using Multipath"
 
-    Deploy two storage bridges and VLANs (`storage_network_interface`, `storage_network_interface_secondary`  for path redundancy.
+    Deploy two storage bridges and VLANs (`storage_network_interface`, `storage_network_interface_secondary`) for path redundancy.
 
 ## Verify Multipath Operations
 
