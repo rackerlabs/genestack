@@ -28,13 +28,13 @@ devices {
         uid_attribute               ID_SERIAL
         failback                    immediate
         prio                        const
-        no_path_retry               fail
+        no_path_retry               18
     }
     device {
         vendor                      "NETAPP"
         product                     "LUN.*"
         path_selector               "service-time 0"
-        no_path_retry               queue
+        no_path_retry               24
         path_checker                tur
         detect_prio                 yes
         dev_loss_tmo                "infinity"
