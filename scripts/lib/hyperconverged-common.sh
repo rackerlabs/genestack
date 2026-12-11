@@ -555,14 +555,16 @@ function prepareJumpHostSource() {
         # Pinned submodules are reconstructed explicitly below instead.
         rsync -avz \
             --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.idea' \
+            --exclude='.venv' \
             -e "ssh ${SSH_OPTS_STR}" \
             "${DEV_PATH}/" "${SSH_TARGET}:/opt/genestack/"
 
         # Remove a stale .git pointer file rsync'd by older versions of this
         # script (a real .git directory from the clone flow is left alone).
         _ssh 'if [ -f /opt/genestack/.git ]; then sudo rm -f /opt/genestack/.git; fi'
-
-        reconstructSubmodulesOnJumpHost "${DEV_PATH}" "/opt/genestack"
+#        reconstructSubmodulesOnJumpHost "${DEV_PATH}" "/opt/genestack"
     else
         cloneGenestackOnJumpHost
     fi
@@ -807,6 +809,11 @@ function writeServiceHelmOverrides() {
       "${config_base}/trove" \
       "${config_base}/zaqar"
 
+    local oslo_messaging_notifications_driver="noop"
+    if [[ "${HYPERCONVERGED_TELEMETRY_SETUP}" = "true" ]]; then
+        oslo_messaging_notifications_driver="messagingv2"
+    fi
+
     if [ ! -f "${config_base}/envoyproxy-gateway/envoyproxy-gateway-helm-overrides.yaml" ]; then
         cat > "${config_base}/envoyproxy-gateway/envoyproxy-gateway-helm-overrides.yaml" <<EOF
 ---
@@ -929,7 +936,7 @@ conf:
       processes: 1
   barbican:
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
 EOF
         fi
     fi
@@ -947,7 +954,7 @@ conf:
       processes: 1
   blazar:
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
 EOF
     fi
 
@@ -984,6 +991,8 @@ conf:
       enabled_backends: "lvmdriver-1"
       default_volume_type: "Standard"
       default_availability_zone: "az1"
+    oslo_messaging_notifications:
+      driver: ${oslo_messaging_notifications_driver}
   backends:
     lvmdriver-1:
       image_volume_cache_enabled: true
@@ -1014,7 +1023,7 @@ conf:
     DEFAULT:
       osapi_volume_workers: 1
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
   cinder_api_uwsgi:
     uwsgi:
       processes: 1
@@ -1034,7 +1043,7 @@ conf:
     DEFAULT:
       workers: 2
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
   glance_api_uwsgi:
     uwsgi:
       processes: 1
@@ -1078,7 +1087,7 @@ conf:
     heat_api_cfn:
       workers: 1
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
   heat_api_cfn_uwsgi:
     uwsgi:
       processes: 1
@@ -1103,7 +1112,7 @@ conf:
       threads: 1
   keystone:
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
 EOF
     fi
 
@@ -1120,7 +1129,7 @@ conf:
       rpc_workers: 1
       rpc_state_report_workers: 1
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
 EOF
     fi
 
@@ -1131,6 +1140,9 @@ pod:
   resources:
     enabled: false
 conf:
+  magnum:
+    oslo_messaging_notifications:
+      driver: ${oslo_messaging_notifications_driver}
   magnum_api_uwsgi:
     uwsgi:
       # Magnum 22.0.0 no longer installs the magnum-api-wsgi script.
@@ -1178,7 +1190,7 @@ conf:
     schedule:
       workers: 1
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
     libvirt:
       virt_type: qemu
       images_type: qcow2
@@ -1209,7 +1221,7 @@ conf:
     schedule:
       workers: 1
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
     libvirt:
       virt_type: qemu
       images_type: qcow2
@@ -1237,7 +1249,7 @@ conf:
     DEFAULT:
       debug: true
     oslo_messaging_notifications:
-      driver: noop
+      driver: ${oslo_messaging_notifications_driver}
     controller_worker:
       loadbalancer_topology: SINGLE
       workers: 1
@@ -1900,6 +1912,7 @@ function configureGenestackRemote() {
 
         cat <<EOF
 export HYPERCONVERGED_CINDER_VOLUME=$CINDER_VOLUME_ENABLED
+export HYPERCONVERGED_TELEMETRY_SETUP=$HYPERCONVERGED_TELEMETRY_SETUP
 # writeServiceHelmOverrides (shipped above via declare -f and executed on the
 # jump host) selects the cinder/nova/barbican override variants by testing
 # CINDER_VOLUME_ENABLED, which only exists on the workstation - export the
@@ -2138,6 +2151,8 @@ EOC
 
 function cinderVolumeSetup() {
     local net_name="${LAB_NAME_PREFIX}-net"
+
+    echo "Running cinder volume setup..."
 
     # capture IPs (not VIP) for each server
     IP_0=$(openstack server show ${LAB_NAME_PREFIX}-0 -f json | jq -r '.addresses' | jq --arg net_name "${net_name}" -r '.[$net_name][0]')
@@ -2756,6 +2771,52 @@ EOC
     echo "Installing Ceilometer..."
     _ssh <<'EOC'
 set -e
+mkdir -p "/etc/genestack/helm-configs/ceilometer"
+sudo /opt/genestack/bin/install-ceilometer.sh --wait --wait-for-jobs --timeout 30m
+
+# There is a bug in ceilometer neutron code that results in only the public endpoint being used for
+# any service, but an HCL requires internal endpoints be used, so patch the neutron code.
+# Note: This is only a problem for an HCL since the ceilometer neutron code defaults to using
+#       public endpoints which works every except in an HCL
+# Note: This is done after ceilometer is installed and running so that the ceilometer-central pod
+#       can be scraped to get the current neutron code that is in play to eliminate the need to keep
+#       static copies in the genestack repo for every potential release. Unfortunately, this
+#       requires a second install of ceilometer to get the updates in play
+CEILOMETER_CENTRAL_POD=$(kubectl get pods -A | grep ceilometer-central | awk {'print $2'})
+kubectl cp \
+        "openstack/${CEILOMETER_CENTRAL_POD}":/var/lib/openstack/lib/python3.12/site-packages/ceilometer/neutron_client.py \
+        /tmp/neutron_client.py -c ceilometer-central
+sed -i "s/'endpoint_type': creds.interface/'interface': creds.interface/" /tmp/neutron_client.py
+kubectl create configmap ceilometer-neutron-client-patch \
+  --from-file=neutron_client.py=/tmp/neutron_client.py \
+  -n openstack
+cat > /etc/genestack/helm-configs/ceilometer/ceilometer-helm-overrides.yaml <<HELM_EOF
+---
+pod:
+  mounts:
+    ceilometer_central:
+      ceilometer_central:
+        volumeMounts:
+          - name: neutron-client-patch
+            mountPath: /var/lib/openstack/lib/python3.12/site-packages/ceilometer/neutron_client.py
+            subPath: neutron_client.py
+            readOnly: true
+        volumes:
+          - name: neutron-client-patch
+            configMap:
+              name: ceilometer-neutron-client-patch
+    ceilometer_notification:
+      ceilometer_notification:
+        volumeMounts:
+          - name: neutron-client-patch
+            mountPath: /var/lib/openstack/lib/python3.12/site-packages/ceilometer/neutron_client.py
+            subPath: neutron_client.py
+            readOnly: true
+        volumes:
+          - name: neutron-client-patch
+            configMap:
+              name: ceilometer-neutron-client-patch
+HELM_EOF
 sudo /opt/genestack/bin/install-ceilometer.sh --wait --wait-for-jobs --timeout 30m
 EOC
 
@@ -2817,9 +2878,14 @@ fi
 set -e
 source /opt/genestack/scripts/genestack.rc
 
+local oslo_messaging_notifications_driver=noop
+if [[ "${hyperconverged_telemetry_setup}" = "true" ]]; then
+    oslo_messaging_notifications_driver=messagingv2
+
 echo "Deploying Swift SAIO"
+# add force_deploy_saio=true when needed
 ansible-playbook /opt/genestack/ansible/playbooks/deploy-swift.yaml \
-    -e "swift_region_name=${swift_region_name}"
+    -e "swift_region_name=${swift_region_name} oslo_messaging_notifications_driver=${oslo_messaging_notifications_driver}"
 JUMP_HOST_EOF
     } | _ssh bash
 }
@@ -2870,6 +2936,7 @@ function deployTrove() {
     local trove_durable_queues="${3:-false}"
     local trove_gateway_hostname="${4:-trove.cluster.local}"
     local trove_os_endpoint_type="${5:-internal}" # internal
+    local hyperconverged_telemetry_setup="${HYPERCONVERGED_TELEMETRY_SETUP}"
 
     {
         cat << JUMP_HOST_EOF
@@ -2903,6 +2970,13 @@ echo "Running playbook for trove_gateway"
 ansible-playbook /opt/genestack/ansible/playbooks/trove-enablement-techpreview.yaml \
     --tags trove_gateway \
     -e "trove_region_name=${trove_region_name} trove_gateway_hostname=${trove_gateway_hostname}"
+
+# if Telemtry is enabled, then we need to tweak the Trove overrides for the
+# oslo_messaging_notifications driver
+if [[ "${hyperconverged_telemetry_setup}" = "true" ]]; then
+    sed -i '/oslo_messaging_notifications:/,/^[a-zA-Z0-9_]/ s/driver: noop/driver: messagingv2/' \
+        /etc/genestack/helm-configs/trove/trove-helm-overrides.yaml
+fi
 
 echo "Installing Trove via Helm chart"
 /opt/genestack/bin/install-trove.sh

@@ -1,6 +1,8 @@
 ---
 # defaults file for saio
 
+force_deploy_saio: false
+
 # Region used for Keystone endpoint registration
 swift_region_name: RegionOne
 
@@ -9,3 +11,6 @@ swift_keystone_auth_url: "http://keystone-api.openstack.svc.cluster.local:5000/v
 
 # OpenStack cloud name for CLI commands
 os_cloud: default
+
+# Notifications driver for oslo
+oslo_messaging_notifications_driver: noop

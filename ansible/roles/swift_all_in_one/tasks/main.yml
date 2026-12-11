@@ -36,10 +36,10 @@
     swift_keystone_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
     swift_hash_path_suffix: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
     swift_hash_path_prefix: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
-  when: not swift_already_deployed
+  when: (force_deploy_saio | bool) or not swift_already_deployed
 
 - name: Deploy SAIO pod
-  when: not swift_already_deployed
+  when: (force_deploy_saio | bool) or not swift_already_deployed
   block:
     - name: Template and apply SAIO manifests
       kubernetes.core.k8s:
