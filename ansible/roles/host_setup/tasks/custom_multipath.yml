@@ -1,4 +1,18 @@
 ---
+- name: Assert storage_network_multipath is set on iSCSI compute nodes
+  ansible.builtin.assert:
+    that:
+      - storage_network_multipath is defined
+    fail_msg: >-
+      enable_iscsi is true on openstack_compute_nodes, but
+      storage_network_multipath is undefined. Explicitly set
+      storage_network_multipath to true (multipath) or false in
+      inventory.yaml.
+  when:
+    - enable_iscsi | default(false) | bool
+    - ('openstack_compute_nodes' in group_names)
+    - ('cinder_storage_nodes' not in group_names)
+
 - name: Stop multipathd and multipath-tools service
   ansible.builtin.systemd:
     name: "{{ item }}"
@@ -11,20 +25,24 @@
     - multipathd.service
     - multipath-tools.service
   when:
-    - not (storage_network_multipath | default(false) | bool)
+    - >-
+      not (storage_network_multipath | default(false) | bool)
+      or ('openstack_compute_nodes' not in group_names)
+      or ('cinder_storage_nodes' in group_names)
 
 - name: Copy over multipath Round Robin configuration file
   when:
     - storage_network_multipath | default(false) | bool
     - ('openstack_compute_nodes' in group_names)
+    - ('cinder_storage_nodes' not in group_names)
   block:
     - name: Install Packages
       ansible.builtin.package:
         name:
           - multipath-tools
       notify:
-        - Restart multipathd and multipath-tools service
-    - name: Copy config file and restart multipathd
+        - Restart multipathd service
+    - name: Copy config file and reload multipathd
       ansible.builtin.template:
         src: custom-multipath.conf.j2
         dest: /etc/multipath.conf
@@ -32,64 +50,97 @@
         group: root
         mode: "0644"
       notify:
-        - Restart multipathd and multipath-tools service
+        - Reload multipathd service
+    - name: Ensure multipathd service is started and enabled
+      ansible.builtin.systemd:
+        name: multipathd.service
+        state: started
+        enabled: true
 
-- name: Install open-iscsi and multipath on nova compute nodes
+- name: Install and configure open-iscsi on compute and block nodes
   when:
     - enable_iscsi | default(false) | bool
-    - storage_network_multipath | default(false) | bool
-    - ('openstack_compute_nodes' in group_names)
+    - >-
+      ('openstack_compute_nodes' in group_names)
+      or ('cinder_storage_nodes' in group_names)
   block:
-    - name: Install Packages
+    - name: Check existing iSCSI initiator file before package install
+      ansible.builtin.stat:
+        path: /etc/iscsi/initiatorname.iscsi
+      register: _iscsi_initiator_stat
+
+    - name: Read existing iSCSI initiator file
+      ansible.builtin.slurp:
+        src: /etc/iscsi/initiatorname.iscsi
+      register: _iscsi_initiator_file
+      when: _iscsi_initiator_stat.stat.exists
+
+    - name: Check if /sys/class/iscsi_session exists
+      ansible.builtin.stat:
+        path: /sys/class/iscsi_session
+      register: _iscsi_session_dir
+
+    - name: Check for active iSCSI sessions
+      ansible.builtin.find:
+        paths: /sys/class/iscsi_session
+        file_type: any
+        patterns: "session*"
+      register: _iscsi_active_sessions
+      when: _iscsi_session_dir.stat.exists
+
+    - name: Install open-iscsi package
       ansible.builtin.package:
         name:
           - open-iscsi
         state: "{{ iscsi_package_state | default('present') }}"
         update_cache: true
-    - name: Determine initiator name
-      set_fact:
-        initiator_name: >
-          {% set _iqn = "iqn.2004-10.com." + ansible_distribution |lower() + ":" + ansible_hostname -%}
-          {% if ansible_iscsi_iqn is defined -%}
-          {% if (ansible_iscsi_iqn |length >= 15) -%}
-          {% set _iqn = ansible_iscsi_iqn  -%}
-          {% endif -%}
-          {% endif -%}
-          {{ _iqn }}
-    - name: Set iscsi initiator name
-      ansible.builtin.lineinfile:
-        path: /etc/iscsi/initiatorname.iscsi
-        regexp: '^InitiatorName=.*|^GenerateName=.*'
-        line: "InitiatorName={{ initiator_name }}"
-      notify:
-        - Restart iscsid
-        - Restart multipathd and multipath-tools service
 
-- name: Install open-iscsi on block nodes
-  when:
-    - enable_iscsi | default(false) | bool
-    - ('cinder_storage_nodes' in group_names)
-  block:
-    - name: Install Packages
-      ansible.builtin.package:
-        name:
-          - open-iscsi
-        state: "{{ iscsi_package_state | default('present') }}"
-        update_cache: true
+    - name: Parse existing iSCSI initiator name from file
+      ansible.builtin.set_fact:
+        _existing_iscsi_iqn: |-
+          {%- set ns = namespace(iqn='') -%}
+          {%- if _iscsi_initiator_stat.stat.exists | default(false) -%}
+            {%- set content = _iscsi_initiator_file.content | b64decode -%}
+            {%- for line in content.splitlines() -%}
+              {%- if line.startswith('InitiatorName=') and not ns.iqn -%}
+                {%- set ns.iqn = line.split('=', 1)[1] | trim -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {{- ns.iqn -}}
+
     - name: Determine initiator name
-      set_fact:
-        initiator_name: >
-          {% set _iqn = "iqn.2004-10.com." + ansible_distribution |lower() + ":" + ansible_hostname -%}
-          {% if ansible_iscsi_iqn is defined -%}
-          {% if (ansible_iscsi_iqn |length >= 15) -%}
-          {% set _iqn = ansible_iscsi_iqn  -%}
-          {% endif -%}
-          {% endif -%}
-          {{ _iqn }}
+      ansible.builtin.set_fact:
+        initiator_name: |-
+          {%- set distro = ansible_facts['distribution'] | lower -%}
+          {%- set host = ansible_facts['hostname'] -%}
+          {%- set default_iqn = 'iqn.2004-10.com.' ~ distro ~ ':' ~ host -%}
+          {%- set fact_iqn = (
+            ansible_facts['iscsi_iqn']
+            | default(ansible_iscsi_iqn | default(''))
+            | trim
+          ) -%}
+          {%- if (_existing_iscsi_iqn | length) >= 15 -%}
+            {{- _existing_iscsi_iqn -}}
+          {%- elif (fact_iqn | length) >= 15 -%}
+            {{- fact_iqn -}}
+          {%- else -%}
+            {{- default_iqn -}}
+          {%- endif -%}
+
     - name: Set iscsi initiator name
       ansible.builtin.lineinfile:
         path: /etc/iscsi/initiatorname.iscsi
         regexp: '^InitiatorName=.*|^GenerateName=.*'
         line: "InitiatorName={{ initiator_name }}"
+      when:
+        - (_existing_iscsi_iqn | length) < 15
+        - (_iscsi_active_sessions.matched | default(0) | int) == 0
       notify:
         - Restart iscsid
+
+    - name: Ensure iscsid service is started and enabled
+      ansible.builtin.systemd:
+        name: iscsid.service
+        state: started
+        enabled: true

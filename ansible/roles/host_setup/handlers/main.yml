@@ -45,20 +45,23 @@
     state: "restarted"
     enabled: true
 
-- name: Restart multipathd and multipath-tools service
-  ansible.builtin.systemd:
-    name: "{{ item }}"
-    state: "restarted"
-    daemon_reload: true
-    enabled: true
-  loop:
-    - multipathd.service
-    - multipath-tools.service
-
 - name: Restart iscsid
   ansible.builtin.systemd:
     name: "iscsid.service"
     state: "restarted"
+    enabled: true
+
+- name: Restart multipathd service
+  ansible.builtin.systemd:
+    name: multipathd.service
+    state: "restarted"
+    daemon_reload: true
+    enabled: true
+
+- name: Reload multipathd service
+  ansible.builtin.systemd:
+    name: multipathd.service
+    state: "reloaded"
     enabled: true
 
 - name: Update apt
