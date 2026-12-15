@@ -356,9 +356,17 @@ The storage class must support volumes on Kube-OVN master nodes. With
 run on different master nodes; choose storage and scheduling appropriate for
 the cluster.
 
-Site overrides are read from
-`/etc/genestack/helm-configs/ovn-backup/*.yaml`. For example, create
-`/etc/genestack/helm-configs/ovn-backup/ovn-backup-helm-overrides.yaml`:
+Put the values for your deployment in
+`/etc/genestack/helm-configs/ovn-backup/ovn-backup-helm-overrides.yaml`. The
+installer reads all YAML files in that directory. Choose the example that
+matches your deployment.
+
+### Production backups with Swift offload
+
+Use Swift offload by default in production so a backup copy is available if
+the cluster or PVC is unavailable. The PVC stages each snapshot pair before
+upload. The Helm chart leaves Swift disabled until the site provides its
+endpoint and credentials.
 
 ``` yaml
 schedule: "0 2 * * *"
@@ -366,12 +374,8 @@ persistence:
   claimName: ovndb-backup
 backup:
   retentionDays: 14
-prometheus:
-  enabled: false
-  pushgatewayUrl: http://prometheus-pushgateway.prometheus.svc.cluster.local:9091
-  jobName: ovn-backup
 swift:
-  enabled: false
+  enabled: true
   authUrl: https://swift.example.com/auth/v1.0
   user: account:user
   container: my-ovn-backups
@@ -379,8 +383,8 @@ swift:
 ```
 
 Set `swift.authUrl` and `swift.user` in the Helm overrides to supply `ST_AUTH`
-and `ST_USER`. To enable uploads, set `swift.enabled: true` and create the
-referenced Secret in `kube-system`. The Secret only needs to contain `ST_KEY`:
+and `ST_USER`. Create the referenced Secret in `kube-system` with an `ST_KEY`
+entry:
 
 ``` shell
 kubectl --namespace kube-system create secret generic \
@@ -418,6 +422,37 @@ enabling Swift. For CSI drivers that apply the group at mount time,
 `fsGroupChangePolicy` has no effect.
 [Kubernetes volume permission guidance](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#configure-volume-permission-and-ownership-change-policy-for-pods)
 
+### PVC-only backups for a lab
+
+For a test cluster without Swift, use the values below to keep snapshot pairs
+on the PVC. This example provisions a new 1 GiB `ReadWriteOnce` claim using
+the `general` Longhorn StorageClass. Use your cluster's StorageClass name. If
+`ovndb-backup` already exists, set `persistence.create: false` to reuse it.
+
+``` yaml
+persistence:
+  create: true
+  claimName: ovndb-backup
+  storageClass: general
+  size: 1Gi
+  accessMode: ReadWriteOnce
+
+prometheus:
+  enabled: true
+  pushgatewayUrl: http://prometheus-pushgateway.monitoring.svc.cluster.local:9091
+  jobName: ovn-backup
+
+swift:
+  enabled: false
+```
+
+The metrics settings assume Pushgateway is already installed in `monitoring`
+and scraped by Prometheus. Change `prometheus.pushgatewayUrl` for a different
+service or namespace, or set `prometheus.enabled: false` if the lab has no
+Pushgateway.
+
+### Install and verify the backup job
+
 Install or upgrade the release from the Genestack checkout:
 
 ``` shell
@@ -434,16 +469,24 @@ kubectl --namespace kube-system get cronjob ovn-snapshot-cron
 ```
 
 To test a backup without waiting for the schedule, create a one-off Job and
-inspect its logs and the PVC contents:
+check that it completes:
 
 ``` shell
 JOB_NAME="ovn-backup-test-$(date +%s)"
 kubectl --namespace kube-system create job \
   --from=cronjob/ovn-snapshot-cron "${JOB_NAME}"
-kubectl --namespace kube-system logs --follow "job/${JOB_NAME}"
-kubectl --namespace kube-system exec "job/${JOB_NAME}" -- find /backup -type f
-kubectl --namespace kube-system delete job "${JOB_NAME}"
+kubectl --namespace kube-system wait --for=condition=Complete \
+  --timeout=5m "job/${JOB_NAME}"
+kubectl --namespace kube-system logs "job/${JOB_NAME}" -c ovn-central-backup
 ```
+
+For production, check the `swift-upload` container logs for upload results.
+The snapshot log identifies the saved pair. To check it after the Job exits,
+mount the claim read-only in a temporary Pod and look for `nb.backup.gz` and
+`sb.backup.gz` under `/backup/pairs/<pair-id>/`. With metrics enabled, query
+`save_pairs_to_disk_success_count{job="ovn-backup"}` and
+`disk_files_gauge{job="ovn-backup"}` in Prometheus to confirm the saved pair
+and the number of backup files.
 
 Backups and the configured log file remain on the PVC. Helm removal does not
 remove externally managed storage, a chart-created PVC retained by the keep

@@ -33,9 +33,10 @@ backups off the PVC before they expire.
 
 ## Restoration and recovery
 
-Consider enabling the chart's optional Swift upload or otherwise copying
-backups off the cluster, because cluster problems could interfere with access
-to the _PersistentVolume_ during recovery.
+Use Swift offload by default for production backups so a copy is available if
+the cluster or _PersistentVolume_ is unavailable during recovery. See the
+[deployment examples](infrastructure-ovn-setup.md#back-up-the-ovn-databases)
+for production Swift settings and a PVC-only lab setup.
 
 In Swift, select a `pairs/pair-*/` prefix with a `complete` object and both
 `nb.backup.gz` and `sb.backup.gz`. The uploader writes `complete` after both
