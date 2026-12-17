@@ -25,7 +25,7 @@ charts:
   libvirt: 2026.1.29+a34a2f9b9
   magnum: 2026.1.5+a659ab8a2
   mariadb-operator: 26.3.0
-  masakari: 2026.1.4+c0d71bdbf
+  masakari: 2026.1.9+e0b4ac0e8
   manila: 2026.1.9+a2a343968
   memcached: 2026.1.23+0ee5adeff
   metallb: v0.15.2

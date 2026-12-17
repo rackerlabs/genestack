@@ -1,0 +1,5 @@
+---
+upgrade:
+  - |
+    Bump the Masakari Helm chart to ``2026.1.9+e0b4ac0e8`` to fix an
+    invalid shell command in the database sync script.
