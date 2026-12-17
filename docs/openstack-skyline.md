@@ -12,6 +12,10 @@ OpenStack Skyline is the next-generation web-based dashboard designed to provide
 /opt/genestack/bin/install-skyline.sh
 ```
 
+## Monitor external Ceph
+
+To show metrics from an external Ceph cluster in Skyline Monitor Center, configure Prometheus using the [external Ceph monitoring guide](monitoring-prometheus.md#monitor-a-external-ceph-cluster).
+
 ## Customize configuration
 
 Skyline configuration can be customized by creating override files in `/etc/genestack/helm-configs/skyline/`. Any YAML files in this directory will be applied during deployment with the highest precedence.
