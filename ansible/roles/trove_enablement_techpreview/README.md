@@ -2,11 +2,12 @@
 
 End-to-end enablement of OpenStack Trove (Database as a Service) for Genestack deployments.
 
-Supports three datastores, selected with `trove_datastore_name`:
+Supports four datastores, selected with `trove_datastore_name`:
 
 - `mysql` (default) — MySQL 8.4, `docker.io/library/mysql:8.4`
 - `mariadb` — MariaDB 11.8 LTS, `docker.io/library/mariadb:11.8`
 - `percona` — Percona Server for MySQL 8.4, `docker.io/percona/percona-server:8.4`
+- `postgresql` — PostgreSQL 19 LTS, `docker.io/library/postgres:19`
 
 ## What It Does
 
@@ -86,6 +87,22 @@ ansible-playbook ansible/playbooks/trove-enablement-techpreview.yaml \
 This builds the `trove-percona-8.4-bookworm` Glance image and registers the
 `percona` datastore with version `8.4`.
 
+### Enable the PostgreSQL 19 datastore
+PostgreSQL uses its own Trove guest manager (`PostgresManager`), streaming
+replication and `pg_basebackup` backups. The profile overrides the guest-agent
+mount point (`/var/lib/postgresql`), ignored databases and exposed logs.
+Trove's bundled `templates/postgresql/` config template and
+validation rules are used as-is.
+```bash
+ansible-playbook ansible/playbooks/trove-enablement-techpreview.yaml \
+  --tags trove_image_build,trove_datastore \
+  -e trove_datastore_name=postgresql
+ansible-playbook ansible/playbooks/trove-enablement-techpreview.yaml \
+  --tags trove_post_install \
+  -e trove_datastore_name=postgresql
+```
+This builds the `trove-postgresql-19-bookworm` Glance image and registers the
+`postgresql` datastore with version `19`.
 ### Force Rebuild Image
 
 ```bash
@@ -133,7 +150,7 @@ Existing Trove instances keep the key they were booted with.
 
 | Variable                         | Default                 | Description                                                                                                                                                                                                                 |
 |----------------------------------|-------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `trove_datastore_name`           | `mysql`                 | Datastore to enable: `mysql`, `mariadb`, or `percona`                                                                                                                                                                       |
+| `trove_datastore_name`           | `mysql`                 | Datastore to enable: `mysql`, `mariadb`, `percona`, or `postgresql`                                                                                                                                                                     |
 | `trove_flavor_profiles`          | see `defaults/main.yml` | Per-flavor settings map. Each flavor carries `name`, `cores` (number of logical cores), `ram` (amount of RAM in gigabytes), and `root_disk` (amount of root partition in gigabytes).                                        |
 | `trove_datastore_profiles`       | see `defaults/main.yml` | Per-datastore settings map. Each profile carries `name`, `version` (engine/docker tag), `version_name` (Trove datastore-version label), `docker_image`, `guest_manager`, backup/replication strategy, and config templates. |
 | `trove_guest_image_name`         | `trove-<name>-<version_name>-<os>` | Glance image name, derived from the selected profile (e.g. `trove-mariadb-11.8-bookworm`)                                                                                                                                   |

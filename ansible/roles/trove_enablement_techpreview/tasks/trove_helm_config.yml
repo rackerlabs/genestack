@@ -155,7 +155,8 @@
     _trove_ds_conf_groups: >-
       {{ (_trove_ds_conf_groups | default({})) | combine({
            item: {'volume_support': true,
-                  'guest_log_exposed_logs': 'general,slow_query'} }) }}
+                  'guest_log_exposed_logs': trove_datastore_profiles[item].guest_log_exposed_logs
+                                            | default('general,slow_query')} }) }}
   loop: "{{ trove_datastore_profiles.keys() | list }}"
 
 - name: Assemble the helm config blocks from the per-datastore maps

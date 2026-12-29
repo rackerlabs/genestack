@@ -250,6 +250,11 @@
       set -o pipefail
       rm -f {{ trove_build_dir }}/datastore-backup-image.tar
       cd {{ trove_build_dir }}/trove/backup
+      {% for _req in _trove_ds_profile.backup_extra_requirements | default([]) %}
+      # Profile-specific pip dependency missing from upstream
+      # backup/requirements.txt (idempotent: only appended once).
+      grep -qxF '{{ _req }}' requirements.txt || echo '{{ _req }}' >> requirements.txt
+      {% endfor %}
       docker build \
         --build-arg DATASTORE={{ _trove_ds_profile.backup_build_datastore | default(_trove_ds_profile.name) }} \
         --build-arg DATASTORE_VERSION={{ _trove_ds_profile.version }} \

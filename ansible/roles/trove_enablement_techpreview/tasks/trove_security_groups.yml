@@ -97,6 +97,21 @@
   environment:
     HOME: "{{ ubuntu_home }}"
   when: _do_create_security_groups | bool
+# PostgreSQL streaming replication: the replica connects to the primary's
+# management-network address on 5432 (primary_conninfo). This group is applied
+# to every guest's management port (management_security_groups), so without
+# this rule the replica's walreceiver times out and promote fails in
+# wait_for_txn.
+- name: Create 5432 rule for trove security group
+  ansible.builtin.shell:
+    cmd: >
+      source {{ genestack_venv }}/bin/activate &&
+      openstack --os-cloud {{ os_cloud }} security group rule create
+      --protocol tcp --dst-port 5432 --remote-ip {{ trove_mgmt_subnet_cidr }} {{ trove_secgroup_name }}
+    executable: /bin/bash
+  environment:
+    HOME: "{{ ubuntu_home }}"
+  when: _do_create_security_groups | bool
 
 - name: Create trove services security group
   ansible.builtin.shell:

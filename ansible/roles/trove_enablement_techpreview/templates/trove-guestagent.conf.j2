@@ -55,20 +55,22 @@ username = trove
 {% for _ds, _p in trove_datastore_profiles.items() %}
 [{{ _ds }}]
 backup_strategy = {{ _p.backup_strategy }}
+{% if _p.backup_incremental_strategy is defined %}
 backup_incremental_strategy = {{ _p.backup_incremental_strategy }}
+{% endif %}
 docker_image = {{ _p.docker_image }}
 backup_docker_image = {{ _p.docker_image }}-backup
 replication_strategy = {{ _p.replication_strategy }}
 replication_namespace = {{ _p.replication_namespace }}
-mount_point = /var/lib/mysql
+mount_point = {{ _p.mount_point | default('/var/lib/mysql') }}
 root_on_create = true
 usage_timeout = 400
 volume_support = true
-ignore_users = os_admin
-ignore_dbs = mysql, information_schema, performance_schema, sys
-guest_log_exposed_logs = general,slow_query
-database_service_uid = 1001
-database_service_gid = 1001
+ignore_users = {{ _p.ignore_users | default('os_admin') }}
+ignore_dbs = {{ _p.ignore_dbs | default('mysql, information_schema, performance_schema, sys') }}
+guest_log_exposed_logs = {{ _p.guest_log_exposed_logs | default('general,slow_query') }}
+database_service_uid = {{ _p.database_service_uid | default(1001) }}
+database_service_gid = {{ _p.database_service_gid | default(1001) }}
 {% endfor %}
 
 [oslo_concurrency]
