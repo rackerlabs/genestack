@@ -82,6 +82,22 @@ USER_NAME="test_user"
 DB_NAME="testdb"
 ROOT_PASS="root_pwd"
 USER_PASS="test_pwd"
+# Parameter for the configuration_* tests. It must be dynamic and have a
+# config-template default, or the instance stays RESTART_REQUIRED and detach
+# fails. PostgreSQL's max_connections needs a restart, so it uses
+# effective_cache_size.
+case "$DATASTORE" in
+    postgresql)
+        CONFIG_PARAM="effective_cache_size"
+        CONFIG_JSON_1='{"effective_cache_size": "1GB"}'
+        CONFIG_JSON_2='{"effective_cache_size": "2GB"}'
+        ;;
+    *)
+        CONFIG_PARAM="max_connections"
+        CONFIG_JSON_1='{"max_connections": 100}'
+        CONFIG_JSON_2='{"max_connections": 200}'
+        ;;
+esac
 NET_NAME="${OS_CLOUD}-net"
 SUBNET_NAME="${OS_CLOUD}-subnet"
 
@@ -698,7 +714,7 @@ test_configuration_create() {
     log_msg "$INFO" "" false
     log_msg "$INFO" "Creating configuration group $CONFIG_GROUP ..."
     db configuration create "$CONFIG_GROUP" \
-        '{"max_connections": 100}' \
+        "$CONFIG_JSON_1" \
         --datastore "$DATASTORE" \
         --datastore-version "$DS_VERSION" \
         --description "Trove feature test config group" \
@@ -721,8 +737,8 @@ test_configuration_show() {
     local out; out=$(db configuration show "$CONFIG_GROUP" 2>&1)
     log_msg "$INFO" "Configuration details:"
     log_msg "$INFO" "$out"
-    echo "$out" | grep -qi "max_connections" \
-        || { log_msg "$FAIL" "Expected max_connections in config show output."; return 1; }
+    echo "$out" | grep -qi "$CONFIG_PARAM" \
+        || { log_msg "$FAIL" "Expected $CONFIG_PARAM in config show output."; return 1; }
     log_msg "$INFO" "Configuration $CONFIG_GROUP shows expected parameter."
 }
 
@@ -771,14 +787,14 @@ test_configuration_parameter_set() {
     log_msg "$INFO" "" false
     log_msg "$INFO" "Setting parameters for configuration group $CONFIG_GROUP ..."
     db configuration parameter set $(config_id "$CONFIG_GROUP") \
-        '{"max_connections": 200}' \
+        "$CONFIG_JSON_2" \
         2>&1 \
         || { log_msg "$FAIL" "Configuration group parameter set failed."; return 1; }
 }
 
 test_configuration_parameter_show() {
     log_msg "$INFO" "" false
-    local out; out=$(db configuration parameter show "$DS_VERSION" max_connections --datastore "$DATASTORE" 2>&1)
+    local out; out=$(db configuration parameter show "$DS_VERSION" "$CONFIG_PARAM" --datastore "$DATASTORE" 2>&1)
     log_msg "$INFO" "Configuration parameter details:"
     log_msg "$INFO" "$out" | head -5 | sed 's/^/  /'
     [[ -n "$out" ]] \
@@ -789,7 +805,7 @@ test_configuration_set() {
     log_msg "$INFO" "" false
     log_msg "$INFO" "Setting configuration group $CONFIG_GROUP ..."
     db configuration set $(config_id "$CONFIG_GROUP") \
-        '{"max_connections": 200}' \
+        "$CONFIG_JSON_2" \
         --name "${CONFIG_GROUP}_new"\
         --description "Trove feature test config group (new)" \
         2>&1 \
@@ -802,7 +818,7 @@ test_configuration_set() {
 
     # Undo name change
     db configuration set $(config_id "${CONFIG_GROUP}_new") \
-        '{"max_connections": 200}' \
+        "$CONFIG_JSON_2" \
         --name "${CONFIG_GROUP}"\
         2>&1 \
         || { log_msg "$FAIL" "Configuration group set to undo name change failed."; return 1; }

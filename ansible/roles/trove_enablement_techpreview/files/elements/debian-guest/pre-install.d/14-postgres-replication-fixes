@@ -1,0 +1,288 @@
+#!/bin/bash
+# PostgreSQL replication fixes for the Trove guest agent (stable/2026.1).
+#
+# Fix 1: pg_rewind on the host-NIC network.
+#   Problem: with --nic, the database container sits on "docker-hostnic" and
+#   owns the eth1.json address. The pg_rewind container uses host networking,
+#   cannot reach the new primary, and promote fails.
+#   a. utils/docker.py: run_container() accepts
+#      network_mode=constants.DOCKER_HOST_NIC_MODE and joins that network.
+#   b. datastore/postgres/service.py: pg_rewind() selects that mode under the
+#      same condition as start_db().
+#
+# Fix 2: instance eject.
+#   Problem: the PostgreSQL guest lacks get_last_txn(), so eject fails with
+#   EJECTION_ERROR. A failover detach also promotes every replica, and eject
+#   re-attaches replicas without a restart, so primary_conninfo is not applied.
+#   c. datastore/postgres/manager.py: add get_last_txn() returning
+#      [primary host, WAL position]; attach_replica() reloads when not
+#      restarting.
+#   d. strategies/replication/postgresql.py: detach_slave() stays standby on
+#      failover detach; enable_as_master() promotes the chosen standby. A plain
+#      "instance detach" still promotes.
+#
+# Runs before install.d/31-guest-agent-install, which installs /opt/guest-agent.
+# patch(1) is missing in the chroot, so edits are anchored Python replacements:
+# idempotent, and they fail loudly if the upstream layout changed. The
+# equivalent diff is in files/patches/.
+set -eu
+set -o xtrace
+
+SRC="${GUEST_AGENT_SRC:-/opt/guest-agent}"
+DOCKER_PY="${SRC}/trove/guestagent/utils/docker.py"
+SERVICE_PY="${SRC}/trove/guestagent/datastore/postgres/service.py"
+MANAGER_PY="${SRC}/trove/guestagent/datastore/postgres/manager.py"
+STRATEGY_PY="${SRC}/trove/guestagent/strategies/replication/postgresql.py"
+
+for f in "${DOCKER_PY}" "${SERVICE_PY}" "${MANAGER_PY}" "${STRATEGY_PY}"; do
+    if [ ! -f "${f}" ]; then
+        echo "ERROR: ${f} not found; cannot apply PostgreSQL replication fixes" >&2
+        exit 1
+    fi
+done
+
+PYBIN="$(command -v python3 || command -v python || true)"
+if [ -z "${PYBIN}" ]; then
+    echo "ERROR: no python interpreter found in build chroot" >&2
+    exit 1
+fi
+
+"${PYBIN}" - "${DOCKER_PY}" "${SERVICE_PY}" "${MANAGER_PY}" "${STRATEGY_PY}" <<'PYEOF'
+import ast
+import io
+import sys
+
+docker_path, service_path, manager_path, strategy_path = sys.argv[1:5]
+MARK = "GENESTACK: pg_rewind host-NIC"
+EJECT_MARK = "GENESTACK: postgres eject"
+
+
+def read(path):
+    return io.open(path, encoding="utf-8").read()
+
+
+def write(path, text):
+    ast.parse(text)  # never write something that does not parse
+    io.open(path, "w", encoding="utf-8").write(text)
+
+
+def replace_once(src, old, new, what, path):
+    if src.count(old) != 1:
+        sys.stderr.write(
+            "ERROR: expected exactly one %s in %s (found %d); Trove layout "
+            "changed, refusing to edit\n" % (what, path, src.count(old)))
+        sys.exit(1)
+    return src.replace(old, new)
+
+
+# ---------------------------------------------------------------- docker.py
+src = read(docker_path)
+if MARK in src:
+    sys.stderr.write("%s: already applied\n" % docker_path)
+else:
+    # 1a. new helper, inserted just before run_container()
+    anchor = "def run_container(client, image, name, network_mode=\"host\","
+    helper = '''def _run_container_on_host_nic(client, image, name, volumes, command,
+                                user):
+    """Run a one-shot container on the host-NIC network.
+    GENESTACK: pg_rewind host-NIC. Joins DOCKER_NETWORK_NAME with the
+    eth1.json address, waits for exit, returns (output, success).
+    """
+    create_network(client, constants.DOCKER_NETWORK_NAME)
+    with open(constants.ETH1_CONFIG_PATH) as fd:
+        eth1_config = json.load(fd)
+    endpoint_kwargs = dict()
+    if eth1_config.get("ipv4_address"):
+        endpoint_kwargs["ipv4_address"] = eth1_config.get("ipv4_address")
+    if eth1_config.get("ipv6_address"):
+        endpoint_kwargs["ipv6_address"] = eth1_config.get("ipv6_address")
+    api = docker.APIClient(base_url='unix://var/run/docker.sock')
+    host_config = api.create_host_config(binds=volumes)
+    networking_config = api.create_networking_config(
+        {constants.DOCKER_NETWORK_NAME:
+            api.create_endpoint_config(**endpoint_kwargs)})
+    try:
+        api.inspect_image(image)
+    except derros.NotFound:
+        LOG.debug("Pulling docker image: %s", image)
+        api.pull(image)
+    LOG.info(
+        f'Running container {name} on {constants.DOCKER_NETWORK_NAME}, '
+        f'image: {image}, address: {endpoint_kwargs}, command: {command}')
+    container = api.create_container(image=image,
+                                     name=name,
+                                     user=user,
+                                     command=command,
+                                     host_config=host_config,
+                                     networking_config=networking_config)
+    api.start(container=container)
+    status = api.wait(container)
+    if isinstance(status, dict):
+        status = status.get("StatusCode", 1)
+    output = api.logs(container)
+    return _decode_output(output), status == 0
+
+
+'''
+    src = replace_once(src, anchor, helper + anchor,
+                       "run_container definition", docker_path)
+
+    # 1b. dispatch to the helper from run_container()
+    old = '''        container.remove(force=True)
+    except docker.errors.NotFound:
+        pass
+
+    try:
+        LOG.info(
+            f'Running container {name}, image: {image}, '
+            f'network_mode: {network_mode}, volumes: {volumes}, '
+'''
+    new = '''        container.remove(force=True)
+    except docker.errors.NotFound:
+        pass
+
+    if network_mode == constants.DOCKER_HOST_NIC_MODE:
+        return _run_container_on_host_nic(
+            client, image, name, volumes, command, user)
+
+    try:
+        LOG.info(
+            f'Running container {name}, image: {image}, '
+            f'network_mode: {network_mode}, volumes: {volumes}, '
+'''
+    src = replace_once(src, old, new, "run_container body", docker_path)
+    write(docker_path, src)
+    sys.stderr.write("%s: host-NIC mode added to run_container\n" % docker_path)
+
+# -------------------------------------------------------------- service.py
+src = read(service_path)
+if MARK in src:
+    sys.stderr.write("%s: already applied\n" % service_path)
+else:
+    old = '''        docker_util.remove_container(self.docker_client, name='pg_rewind')
+
+        LOG.info('Running pg_rewind in container')
+        output, ret = docker_util.run_container(
+            self.docker_client, image, 'pg_rewind',
+            volumes=volumes, command=command, user=user)
+'''
+    new = '''        docker_util.remove_container(self.docker_client, name='pg_rewind')
+
+        # GENESTACK: pg_rewind host-NIC. Same condition as start_db().
+        network_mode = "host"
+        if CONF.network_isolation and \\
+                os.path.exists(constants.ETH1_CONFIG_PATH):
+            network_mode = constants.DOCKER_HOST_NIC_MODE
+
+        LOG.info('Running pg_rewind in container (network_mode: %s)',
+                 network_mode)
+        output, ret = docker_util.run_container(
+            self.docker_client, image, 'pg_rewind',
+            network_mode=network_mode,
+            volumes=volumes, command=command, user=user)
+        LOG.debug("pg_rewind output: %s", "\\n".join(output))
+'''
+    src = replace_once(src, old, new, "pg_rewind run_container call",
+                       service_path)
+    write(service_path, src)
+    sys.stderr.write("%s: pg_rewind uses host-NIC network\n" % service_path)
+
+# -------------------------------------------------------------- manager.py
+src = read(manager_path)
+if EJECT_MARK in src:
+    sys.stderr.write("%s: already applied\n" % manager_path)
+else:
+    # c1. get_last_txn(), inserted just before get_latest_txn_id()
+    anchor = "    def get_latest_txn_id(self, context):\n"
+    method = '''    def get_last_txn(self, context):
+        \"\"\"Return [primary host, WAL position] for this replica.
+
+        GENESTACK: postgres eject. Used by eject to pick the most current
+        replica. The position is an integer because LSN strings do not sort
+        as text.
+        \"\"\"
+        conninfo = self.app.configuration_manager.get_value(
+            'primary_conninfo') or ''
+        match = re.search(r"host=([^\\s']+)", str(conninfo))
+        primary = match.group(1) if match else None
+        position = self.app.adm.query(
+            "SELECT pg_wal_lsn_diff(GREATEST("
+            "COALESCE(pg_last_wal_receive_lsn(), '0/0'::pg_lsn), "
+            "COALESCE(pg_last_wal_replay_lsn(), '0/0'::pg_lsn)), "
+            "'0/0'::pg_lsn)::bigint")[0][0]
+        LOG.info("Last txn: primary %s, WAL position %s", primary, position)
+        return [primary, int(position)]
+
+'''
+    src = replace_once(src, anchor, method + anchor,
+                       "get_latest_txn_id definition", manager_path)
+
+    # c2. attach_replica(): reload when not restarting
+    old = '''        # For the previous primary, don't start db service in order to run
+        # pg_rewind command next.
+        if restart:
+            self.app.restart()
+'''
+    new = '''        # For the previous primary, don't start db service in order to run
+        # pg_rewind command next.
+        if restart:
+            self.app.restart()
+        else:
+            # GENESTACK: postgres eject. Reload so the new primary_conninfo
+            # takes effect (PostgreSQL 13+). If the database is down, it is
+            # read at next start, so only log a failure.
+            try:
+                self.app.adm.query("SELECT pg_reload_conf()")
+            except Exception as e:
+                LOG.warning("Could not reload configuration after attaching "
+                            "replica: %s", e)
+'''
+    src = replace_once(src, old, new, "attach_replica restart block",
+                       manager_path)
+    write(manager_path, src)
+    sys.stderr.write("%s: get_last_txn added, attach_replica reloads\n"
+                     % manager_path)
+
+# ------------------------------------------------- replication/postgresql.py
+src = read(strategy_path)
+if EJECT_MARK in src:
+    sys.stderr.write("%s: already applied\n" % strategy_path)
+else:
+    # d1. detach_slave(): stay in standby for a failover detach
+    old = '''        Running on replica, detach from the primary.
+        \"\"\"
+        service.adm.query("select pg_promote()")
+'''
+    new = '''        Running on replica, detach from the primary.
+        \"\"\"
+        if for_failover:
+            # GENESTACK: postgres eject. Promoting every replica would
+            # create several primaries. Stay standby; enable_as_master()
+            # promotes the chosen one.
+            LOG.info("Failover detach: staying in standby mode")
+            return None
+        service.adm.query("select pg_promote()")
+'''
+    src = replace_once(src, old, new, "detach_slave pg_promote call",
+                       strategy_path)
+
+    # d2. enable_as_master(): promote the chosen standby first
+    old = '''        the replication user in pg_hba.conf
+        \"\"\"
+        self._get_or_create_replication_user(service)
+'''
+    new = '''        the replication user in pg_hba.conf
+        \"\"\"
+        # GENESTACK: postgres eject. Promote the chosen standby here (see
+        # detach_slave) before creating the user; a standby is read-only.
+        if service.is_replica():
+            self.detach_slave(service, for_failover=False)
+
+        self._get_or_create_replication_user(service)
+'''
+    src = replace_once(src, old, new, "enable_as_master replication user call",
+                       strategy_path)
+    write(strategy_path, src)
+    sys.stderr.write("%s: failover detach stays standby, enable_as_master "
+                     "promotes\n" % strategy_path)
+PYEOF

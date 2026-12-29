@@ -2866,6 +2866,13 @@ function deploySwift() {
     echo "Running standalone Swift deployment ..."
 
     local swift_region_name="${1:-RegionOne}"
+    # Resolved here, not inside the heredoc: the heredoc body runs on the jump
+    # host outside any function (where `local` is invalid) and is expanded
+    # locally, so the value is substituted before it is sent.
+    local oslo_messaging_notifications_driver="noop"
+    if [[ "${HYPERCONVERGED_TELEMETRY_SETUP}" = "true" ]]; then
+        oslo_messaging_notifications_driver="messagingv2"
+    fi
 
     {
         cat << JUMP_HOST_EOF
@@ -2877,10 +2884,6 @@ fi
 
 set -e
 source /opt/genestack/scripts/genestack.rc
-
-local oslo_messaging_notifications_driver=noop
-if [[ "${hyperconverged_telemetry_setup}" = "true" ]]; then
-    oslo_messaging_notifications_driver=messagingv2
 
 echo "Deploying Swift SAIO"
 # add force_deploy_saio=true when needed
@@ -3030,6 +3033,19 @@ echo "Running playbook for trove_datastore (Percona Server 8.4)"
 ansible-playbook /opt/genestack/ansible/playbooks/trove-enablement-techpreview.yaml \
     --tags trove_datastore \
     -e "trove_region_name=${trove_region_name} trove_datastore_name=percona"
+# Build + upload the PostgreSQL 19 guest image, then register the datastore
+# version (docker.io/library/postgres:19; uses the PostgreSQL guest-agent
+# manager, streaming replication and pg_basebackup backups.)
+echo "Running playbook for trove_image_build (PostgreSQL 19)"
+# add force_rebuild_image=true when needed
+ansible-playbook /opt/genestack/ansible/playbooks/trove-enablement-techpreview.yaml \
+    --tags trove_image_build \
+    -e "trove_region_name=${trove_region_name} trove_datastore_name=postgresql"
+echo "Running playbook for trove_datastore (PostgreSQL 19)"
+# add force_create_dsv=true when needed
+ansible-playbook /opt/genestack/ansible/playbooks/trove-enablement-techpreview.yaml \
+    --tags trove_datastore \
+    -e "trove_region_name=${trove_region_name} trove_datastore_name=postgresql"
 
 echo "Running playbook for trove_keypair"
 ansible-playbook /opt/genestack/ansible/playbooks/trove-enablement-techpreview.yaml \

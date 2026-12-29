@@ -1,4 +1,5 @@
 #cloud-config
+{% if trove_datastore_profiles[item].mysql_family | default(true) %}
 runcmd:
   - |
     #!/bin/bash
@@ -13,3 +14,4 @@ runcmd:
     done
     sudo cp /var/lib/mysql/conf.d/os_admin.cnf /etc/mysql/conf.d
     sudo chown database:database /etc/mysql/conf.d/os_admin.cnf
+{% endif %}

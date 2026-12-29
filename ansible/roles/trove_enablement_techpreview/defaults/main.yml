@@ -83,6 +83,25 @@ trove_datastore_name: mysql
 #   template_family    Trove template directory used for validation rules.
 #                      Defaults to the datastore name; Percona uses
 #                      "percona" (templates/percona/).
+# The remaining optional fields describe guest-agent settings that differ for
+# non-MySQL-family datastores (PostgreSQL). When omitted they default to the
+# MySQL-family values, so the mysql, mariadb and percona output is unchanged.
+#   backup_extra_requirements
+#                      Extra pip packages appended to the Trove backup image's
+#                      requirements.txt before it is built. Default none.
+#   mysql_family       Set false to skip the MySQL-only guest cloud-init step
+#                      (copy of os_admin.cnf). Default true.
+#   mount_point        Guest path where the data volume is mounted.
+#                      Default /var/lib/mysql.
+#   ignore_users       Comma-separated system users hidden from the API.
+#                      Default os_admin (the MySQL-family admin user).
+#   ignore_dbs         Comma-separated system databases hidden from the API.
+#   guest_log_exposed_logs
+#                      Comma-separated guest logs exposed to Trove.
+#                      Default general,slow_query.
+#   database_service_uid / database_service_gid
+#                      Owner of the data directory on the guest. Default 1001
+#                      (the "database" user baked into the guest image).
 trove_datastore_profiles:
   mysql:
     name: mysql
@@ -180,6 +199,49 @@ trove_datastore_profiles:
     config_template_file: trove-mysql-config-template
     replica_config_template_file: trove-mysql-replica-config-template
 
+  # PostgreSQL 19 — official docker.io/library/postgres:19 image.
+  # PostgreSQL shares nothing with the MySQL family: it has its own guest
+  # manager, streaming replication, pg_basebackup backups, mount point and
+  # system databases. Trove ships the PostgreSQL config template and
+  # validation rules in its own image (templates/postgresql/), so no
+  # config-template override or validation_rules_file is needed.
+  postgresql:
+    name: postgresql
+    version: "19"
+    version_name: "19"
+    # Registered in trove.common.constants.REGISTRY_EXT_DEFAULTS; the class
+    # is PostgresManager (not Manager) and lives in the "postgres" package.
+    guest_manager: trove.guestagent.datastore.postgres.manager.PostgresManager
+    notification_service_id: ac277e0d-4f21-40aa-b347-1ea31e571720
+    replication_strategy: PostgresqlReplicationStreaming
+    replication_namespace: trove.guestagent.strategies.replication.postgresql
+    # pg_basebackup is the only backup strategy Trove ships for PostgreSQL;
+    # there is no incremental variant, so backup_incremental_strategy is
+    # intentionally omitted.
+    backup_strategy: pg_basebackup
+    # backup/install.sh handles DATASTORE=postgresql natively and installs
+    # postgresql-client-<major> from the PGDG apt repository.
+    docker_image_repo: docker.io/library
+    docker_image: postgres
+    version_manager: postgresql
+    template_family: postgresql
+    needs_config_template_override: false
+    # The backup driver (backup/drivers/postgres.py) imports
+    # backup.utils -> oslo_service.loopingcall, which needs eventlet. Current
+    # oslo.service no longer installs it and upstream backup/requirements.txt
+    # does not list it, so the backup container dies on import with
+    # "required module 'eventlet' is not installed". The MySQL-family drivers
+    # never import that module.
+    backup_extra_requirements:
+      - eventlet
+    mysql_family: false
+    mount_point: /var/lib/postgresql
+    # Trove's PostgreSQL guest manages the instance as the built-in postgres
+    # superuser (it never creates os_admin), so hide postgres from the user
+    # API. Same as Trove's own [postgresql] default.
+    ignore_users: os_admin, postgres
+    ignore_dbs: os_admin, postgres
+    guest_log_exposed_logs: general
 # Resolved active profile for trove_datastore_name. Referenced throughout
 # the role so datastore-specific values come from one place.
 _trove_ds_profile: "{{ trove_datastore_profiles[trove_datastore_name] }}"

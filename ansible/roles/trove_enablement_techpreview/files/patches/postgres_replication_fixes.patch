@@ -1,0 +1,155 @@
+--- a/trove/guestagent/utils/docker.py
++++ b/trove/guestagent/utils/docker.py
+@@ -181,6 +181,47 @@
+     output = encodeutils.safe_decode(output)
+     output = ANSI_ESCAPE.sub('', output.strip())
+     return output.split('\n')
++
++
++def _run_container_on_host_nic(client, image, name, volumes, command,
++                                user):
++    """Run a one-shot container on the host-NIC network.
++    GENESTACK: pg_rewind host-NIC. Joins DOCKER_NETWORK_NAME with the
++    eth1.json address, waits for exit, returns (output, success).
++    """
++    create_network(client, constants.DOCKER_NETWORK_NAME)
++    with open(constants.ETH1_CONFIG_PATH) as fd:
++        eth1_config = json.load(fd)
++    endpoint_kwargs = dict()
++    if eth1_config.get("ipv4_address"):
++        endpoint_kwargs["ipv4_address"] = eth1_config.get("ipv4_address")
++    if eth1_config.get("ipv6_address"):
++        endpoint_kwargs["ipv6_address"] = eth1_config.get("ipv6_address")
++    api = docker.APIClient(base_url='unix://var/run/docker.sock')
++    host_config = api.create_host_config(binds=volumes)
++    networking_config = api.create_networking_config(
++        {constants.DOCKER_NETWORK_NAME:
++            api.create_endpoint_config(**endpoint_kwargs)})
++    try:
++        api.inspect_image(image)
++    except derros.NotFound:
++        LOG.debug("Pulling docker image: %s", image)
++        api.pull(image)
++    LOG.info(
++        f'Running container {name} on {constants.DOCKER_NETWORK_NAME}, '
++        f'image: {image}, address: {endpoint_kwargs}, command: {command}')
++    container = api.create_container(image=image,
++                                     name=name,
++                                     user=user,
++                                     command=command,
++                                     host_config=host_config,
++                                     networking_config=networking_config)
++    api.start(container=container)
++    status = api.wait(container)
++    if isinstance(status, dict):
++        status = status.get("StatusCode", 1)
++    output = api.logs(container)
++    return _decode_output(output), status == 0
+ 
+ 
+ def run_container(client, image, name, network_mode="host", volumes={},
+@@ -197,6 +238,10 @@
+     except docker.errors.NotFound:
+         pass
+ 
++    if network_mode == constants.DOCKER_HOST_NIC_MODE:
++        return _run_container_on_host_nic(
++            client, image, name, volumes, command, user)
++
+     try:
+         LOG.info(
+             f'Running container {name}, image: {image}, '
+--- a/trove/guestagent/datastore/postgres/service.py
++++ b/trove/guestagent/datastore/postgres/service.py
+@@ -335,10 +335,19 @@
+ 
+         docker_util.remove_container(self.docker_client, name='pg_rewind')
+ 
+-        LOG.info('Running pg_rewind in container')
++        # GENESTACK: pg_rewind host-NIC. Same condition as start_db().
++        network_mode = "host"
++        if CONF.network_isolation and \
++                os.path.exists(constants.ETH1_CONFIG_PATH):
++            network_mode = constants.DOCKER_HOST_NIC_MODE
++
++        LOG.info('Running pg_rewind in container (network_mode: %s)',
++                 network_mode)
+         output, ret = docker_util.run_container(
+             self.docker_client, image, 'pg_rewind',
++            network_mode=network_mode,
+             volumes=volumes, command=command, user=user)
++        LOG.debug("pg_rewind output: %s", "\n".join(output))
+         result = output[-1]
+         LOG.debug(f"Finished running pg_rewind, last output: {result}")
+         if not ret:
+--- a/trove/guestagent/datastore/postgres/manager.py
++++ b/trove/guestagent/datastore/postgres/manager.py
+@@ -259,6 +259,15 @@
+         # pg_rewind command next.
+         if restart:
+             self.app.restart()
++        else:
++            # GENESTACK: postgres eject. Reload so the new primary_conninfo
++            # takes effect (PostgreSQL 13+). If the database is down, it is
++            # read at next start, so only log a failure.
++            try:
++                self.app.adm.query("SELECT pg_reload_conf()")
++            except Exception as e:
++                LOG.warning("Could not reload configuration after attaching "
++                            "replica: %s", e)
+ 
+     def make_read_only(self, context, read_only):
+         """There seems to be no way to flag this at the database level in
+@@ -268,6 +277,25 @@
+         2_+Rq3w_MqaVguk_q018dqw@mail.gmail.com
+         """
+         pass
++
++    def get_last_txn(self, context):
++        """Return [primary host, WAL position] for this replica.
++
++        GENESTACK: postgres eject. Used by eject to pick the most current
++        replica. The position is an integer because LSN strings do not sort
++        as text.
++        """
++        conninfo = self.app.configuration_manager.get_value(
++            'primary_conninfo') or ''
++        match = re.search(r"host=([^\s']+)", str(conninfo))
++        primary = match.group(1) if match else None
++        position = self.app.adm.query(
++            "SELECT pg_wal_lsn_diff(GREATEST("
++            "COALESCE(pg_last_wal_receive_lsn(), '0/0'::pg_lsn), "
++            "COALESCE(pg_last_wal_replay_lsn(), '0/0'::pg_lsn)), "
++            "'0/0'::pg_lsn)::bigint")[0][0]
++        LOG.info("Last txn: primary %s, WAL position %s", primary, position)
++        return [primary, int(position)]
+ 
+     def get_latest_txn_id(self, context):
+         if self.app.is_replica():
+--- a/trove/guestagent/strategies/replication/postgresql.py
++++ b/trove/guestagent/strategies/replication/postgresql.py
+@@ -95,6 +95,11 @@
+         For a server to be a master in postgres, we need to enable
+         the replication user in pg_hba.conf
+         """
++        # GENESTACK: postgres eject. Promote the chosen standby here (see
++        # detach_slave) before creating the user; a standby is read-only.
++        if service.is_replica():
++            self.detach_slave(service, for_failover=False)
++
+         self._get_or_create_replication_user(service)
+ 
+         hba_entry = f"host replication {REPL_USER} 0.0.0.0/0 md5\n"
+@@ -188,6 +193,12 @@
+ 
+         Running on replica, detach from the primary.
+         """
++        if for_failover:
++            # GENESTACK: postgres eject. Promoting every replica would
++            # create several primaries. Stay standby; enable_as_master()
++            # promotes the chosen one.
++            LOG.info("Failover detach: staying in standby mode")
++            return None
+         service.adm.query("select pg_promote()")
+ 
+         def _wait_for_failover():
